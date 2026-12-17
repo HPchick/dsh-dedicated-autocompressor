@@ -16,6 +16,16 @@
       "metadata": { "keywords": ["dsh-plugin", "deepseek-harness", "deepseek", "context-compression", "tokenizer"] },
       "versions": [
         {
+          "version": "0.1.0-alpha.8",
+          "publishTimestamp": 1797507296,
+          "engines": { "dsh": ">=0.3.0-rc.2 <0.4.0-0" },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/HPchick/dsh-dedicated-autocompressor",
+            "commit": "ed9970235d8d8ccf15df7d125598ff46adcd9654"
+          }
+        },
+        {
           "version": "0.1.0-alpha.7",
           "publishTimestamp": 1797503976,
           "engines": { "dsh": ">=0.3.0-rc.2 <0.4.0-0" },
