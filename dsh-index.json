@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "title": { "en": "HPchick DSH Plugins", "zh": "HPchick 的 DSH 插件" },
+  "plugins": [
+    {
+      "name": "dsh-auto-compressor",
+      "title": { "en": "Auto Compressor", "zh": "上下文自动压缩" },
+      "description": {
+        "en": "Compress long conversations automatically, edit summaries in chat and recall the original text for one request.",
+        "zh": "自动压缩长对话，在聊天中查看和编辑摘要，按需临时重读原文。"
+      },
+      "icon": "./icon.svg",
+      "author": "HPchick",
+      "homepage": "https://github.com/HPchick/dsh-dedicated-autocompressor#readme",
+      "repository": { "url": "https://github.com/HPchick/dsh-dedicated-autocompressor" },
+      "metadata": { "keywords": ["dsh-plugin", "deepseek-harness", "deepseek", "context-compression", "tokenizer"] },
+      "versions": [
+        {
+          "version": "0.1.0-alpha.7",
+          "publishTimestamp": 1797503976,
+          "engines": { "dsh": ">=0.3.0-rc.2 <0.4.0-0" },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/HPchick/dsh-dedicated-autocompressor",
+            "commit": "e357d4a41d5e26f7b0364312b9adf36ed4f67f0d"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -11,6 +11,8 @@ DeepSeek Harness 的上下文自动压缩插件。
 
 ## 安装
 
+启用 DSH 的「自定义插件索引」后，在「插件 → 发现」中添加[索引地址](https://raw.githubusercontent.com/HPchick/dsh-dedicated-autocompressor/main/dsh-index.json)，选择「上下文自动压缩」。也可以用命令安装。
+
 ```sh
 dsh plugin --profile web add https://github.com/HPchick/dsh-dedicated-autocompressor/archive/refs/heads/main.tar.gz
 ```
