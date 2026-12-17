@@ -6,8 +6,8 @@
       "name": "dsh-auto-compressor",
       "title": { "en": "Auto Compressor", "zh": "上下文自动压缩" },
       "description": {
-        "en": "Compress long conversations automatically, edit summaries in chat and recall the original text for one request.",
-        "zh": "自动压缩长对话，在聊天中查看和编辑摘要，按需临时重读原文。"
+        "en": "Improves DSH’s automatic context compression by replacing the entire compression workflow to help models stay focused and avoid drifting from the original goal.",
+        "zh": "改进了dsh自动上下文压缩，完全替换了对现有dsh的压缩过程以缓解模型注意力涣散和目标偏移"
       },
       "icon": "./icon.svg",
       "author": "HPchick",
