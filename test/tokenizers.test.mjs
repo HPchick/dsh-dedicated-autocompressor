@@ -8,6 +8,28 @@ import { resolveTokenizer } from '../src/tokenizers.mjs'
 
 const sample = '你好 world 123!🙂'
 
+// Literal content vectors from the official tokenizer.json files using
+// Hugging Face tokenizers 0.22.2 with added tokens disabled.
+test('DeepSeek matches reference IDs, including byte fragments and Unicode whitespace', () => {
+  const vectors = [
+    [sample, [30594, 2058, 223, 6895, 3, 80300, 227]],
+    ['龘𠮷', [2715, 249, 175, 257, 109, 118]],
+    ['\ufeffA\u0085B C', [15251, 35, 129, 230, 36, 345]],
+    ['<think>hello</think>', [30, 37947, 32, 33310, 1718, 37947, 32]],
+    ['👩🏽‍💻你好，世界！', [25730, 105, 40965, 124, 46088, 23903, 122, 30594, 303, 3427, 1175]],
+    ['for (let i = 0; i < 42; i++) {\n  你好();\n}',
+      [2251, 343, 1775, 1008, 438, 223, 18, 29, 1008, 818, 223, 3180, 29, 1008, 9661, 875, 262, 30594, 2745, 95]],
+  ]
+  for (const model of ['deepseek-flash', 'deepseek-v4-pro']) {
+    const tokenizer = resolveTokenizer('deepseek', model)
+    for (const [text, expected] of vectors) {
+      assert.deepEqual(tokenizer.ids(text), expected)
+      assert.equal(tokenizer.breakdown(text).total, expected.length)
+    }
+    assert.deepEqual(tokenizer.breakdown('龘𠮷'), { total: 6, chinese: 6, english: 0, other: 0 })
+  }
+})
+
 test('DeepSeek counts ordinary text without BOS or added control tokens', () => {
   const flash = resolveTokenizer('deepseek', 'deepseek-flash')
   const pro = resolveTokenizer('gateway', 'deepseek-ai/DeepSeek-V4-Pro')

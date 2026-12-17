@@ -1,6 +1,7 @@
 node_modules/
 *.tgz
 .dsh-test/
+/samples/
 *.png
 /probe-*.mjs
 /*.md

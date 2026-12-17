@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { existsSync } from 'node:fs'
 import * as plugin from '../src/index.mjs'
 import { latestCheckpoint } from '../src/history.mjs'
+import { resolveTokenizer } from '../src/tokenizers.mjs'
 
 const root = process.env.DSH_ROOT ?? resolve(process.env.APPDATA ?? '.', 'npm/node_modules/@deepseek-ai/dsh')
 const available = existsSync(resolve(root, 'package.json'))
@@ -47,6 +48,7 @@ async function start(t, model, config = {}, options = {}) {
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text }
       yield { type: 'block-end', index: 0, block: block(text) }
+      if (options.usage) yield { type: 'usage', usage: options.usage }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }
@@ -69,6 +71,15 @@ async function start(t, model, config = {}, options = {}) {
 
 const run = (title, fn) => test(title, { skip: !available && 'Set DSH_ROOT to run DSH integration tests' }, fn)
 const thinking = { efforts: ['off', 'low', 'high', 'max'].map(id => ({ id, name: id })), defaultEffort: 'low' }
+run('/ctx compares the matching DeepSeek request with the settled DSH receipt', async t => {
+  const { command, send } = await start(t, 'deepseek-flash', {}, {
+    usage: { inputTokens: 40, outputTokens: 11, cacheReadTokens: 200, cacheWriteTokens: 2, totalTokens: 253 },
+  })
+  await send('你好')
+  const { text } = await command('/ctx')
+  assert.match(text, /上次输入实测 242 · 本地预估 \d+/)
+  assert.match(text, /工具定义 \d+ · 工具调用 0 · 工具结果 0 · 保留推理 0/)
+})
 run('V4 Pro and high reasoning are the summary defaults, leaving the conversation unchanged', async t => {
   const { calls, send, agent } = await start(t, 'deepseek-flash', { threshold: 1000 }, {
     catalog: { local: { 'deepseek-v4-pro': thinking, 'deepseek-flash': thinking } },
@@ -174,3 +185,16 @@ run('a 256k provider output default does not move the 258k trigger down to 124k'
   assert.equal(calls.length, 1)
   assert.ok(calls[0].maxTokens < 256000 && calls[0].maxTokens > 200000)
 })
+for (const total of [257999, 258000]) {
+  run('DeepSeek V4 Pro automatic compression boundary at ' + total + ' input tokens', async t => {
+    const { send, calls } = await start(t, 'deepseek-v4-pro', {}, { window: 1000000 })
+    // Account for the system prompt supplied by the installed DSH build,
+    // 201 user tokens, the "OK" reply and 8 control tokens across both turns.
+    await send('上下文\n'.repeat(100) + '你好')
+    const system = calls[0].messages.find(m => m.role === 'system')
+    const prefix = system?.content.map(b => b.text).join('\n\n').trim() ?? ''
+    const n = total - 210 - resolveTokenizer('local', 'deepseek-v4-pro').count(prefix)
+    await send('上下文\n'.repeat(Math.floor(n / 2)) + (n % 2 ? '你好' : ''))
+    assert.equal(calls.filter(call => call.purpose === 'compaction').length, total === 258000 ? 1 : 0)
+  })
+}

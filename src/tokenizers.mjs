@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { deepSeekBpe } from './deepseek-bpe.mjs'
 
 const require = createRequire(import.meta.url)
 const cache = new Map()
@@ -80,17 +81,20 @@ function load(key) {
     const tokenizer = new Tiktoken(require(`js-tiktoken/ranks/${key}`))
     return counter(key, text => tokenizer.encode(text, [], []), ids => tokenizer.decode(ids))
   }
-  const { Tokenizer } = require('@huggingface/tokenizers')
   const config = join(dirname(key), 'tokenizer_config.json')
   const data = JSON.parse(readFileSync(key, 'utf8'))
+  const name = [flash, 'DeepSeek-V4-Pro'].find(folder => builtin(folder) === key)
+  if (name) {
+    return { name, template: name === flash ? 'v4.1' : 'v4', ...deepSeekBpe(data) }
+  }
+  const { Tokenizer } = require('@huggingface/tokenizers')
   // DeepSeek also marks some control strings (including <think>) as
   // non-special added tokens. Ordinary message content must bypass both sets.
   if (data.model?.vocab?.['<｜begin▁of▁sentence｜>'] === 0 &&
       data.added_tokens?.some(t => t.content === '<｜User｜>')) data.added_tokens = []
   const tokenizer = new Tokenizer(data, existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')) : {})
   const specials = new Set(data.added_tokens?.filter(t => t.special).map(t => t.id))
-  const name = [flash, 'DeepSeek-V4-Pro'].find(folder => builtin(folder) === key) ?? key
-  return counter(name, text => tokenizer.encode(text, { add_special_tokens: false }).ids,
+  return counter(key, text => tokenizer.encode(text, { add_special_tokens: false }).ids,
     ids => tokenizer.decode(ids), specials)
 }
 

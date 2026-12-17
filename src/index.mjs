@@ -1,6 +1,6 @@
 import { budgetFor } from './policy.mjs'
 import { resolveTokenizer } from './tokenizers.mjs'
-import { chooseRange, countRequest, measureStep } from './measure.mjs'
+import { chooseRange, checkRequest, measureStep, recordEstimate } from './measure.mjs'
 import { activeCheckpoint, editCheckpoint, latestCheckpoint, pruneTools, recallText, replaceCheckpoint } from './history.mjs'
 import { registerSettings } from './settings.mjs'
 import { summaryStream } from './summary.mjs'
@@ -30,8 +30,13 @@ function plan(info, full, undo, config, requested) {
 function describe(route, stats, budget, full) {
   const header = route + (full ? ' · 离线分词' : ' · 仅自动压缩')
   const available = Math.max(0, budget.inputLimit - stats.total)
+  const breakdown = stats.calls === undefined ? '' :
+    ' · 工具调用 ' + stats.calls + ' · 工具结果 ' + stats.results + ' · 保留推理 ' + stats.reasoning +
+    (stats.media ? ' · 附件 ' + stats.media : '')
+  const previous = stats.previous ? '上次输入实测 ' + stats.previous.actual + ' · 本地预估 ' + stats.previous.estimate +
+    (stats.overhead ? ' · 本次额外预留 ' + stats.overhead : '') + '\n' : ''
   const details = full ? '汉字 ' + stats.chinese + ' · 英文 ' + stats.english +
-    ' · 其他及格式 ' + stats.other + ' · 其中工具定义 ' + stats.tools + '\n' +
+    ' · 其他及格式 ' + stats.other + '\n其中工具定义 ' + stats.tools + breakdown + '\n' + previous +
     '按当前输入可用输出约 ' + Math.min(available, budget.output ?? available) +
     ' · 安全余量 ' + budget.reserve + '\n' : ''
   return header + '\n预计输入 ' + stats.total + ' · 压缩阈值 ' + budget.threshold +
@@ -158,7 +163,7 @@ export function apply(ctx, config = {}) {
     if (stats.total >= budget.threshold) {
       ctx.logger.warn('没有足够的可压缩历史，已保留当前输入。' + route + ' 预计 ' + stats.total + ' token')
     }
-    state.step = { route, tokenizer, budget, info, total: stats.total, retried: false, recall }
+    state.step = { route, session, tokenizer, budget, info, total: stats.total, retried: false, recall }
     running.set(session.id, state)
     return decision
   }, { prepend: true })
@@ -194,10 +199,13 @@ export function apply(ctx, config = {}) {
     if (req.purpose === 'compaction') return summaryStream(ctx, req, next, settings())
     const step = running.get(req.sessionId)?.step
     if (!step?.tokenizer || req.purpose || step.route !== routeKey(req)) return next()
-    const actual = countRequest(step.tokenizer, req.messages, req.tools, ctx.tokenMeter)
+    const actual = checkRequest(ctx, step.session, step.tokenizer, req)
     const output = req.maxTokens ?? step.info.defaultMaxTokens ?? 0
     const limit = step.recall ? step.budget.threshold : step.budget.inputLimit
-    if (actual.total + output <= step.budget.window && actual.total < limit) return next()
+    if (actual.total + output <= step.budget.window && actual.total < limit) {
+      if (step.tokenizer.template) recordEstimate(step.session, req, actual)
+      return next()
+    }
     return (async function* () {
       const failure = { code: overflow, message: '请求含系统提示和工具后超出安全窗口，未发送到模型。' }
       yield { type: 'finish', reason: { kind: 'error', failure } }

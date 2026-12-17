@@ -1,3 +1,64 @@
+import { countDeepSeek } from './deepseek-prompt.mjs'
+import { createHash } from 'node:crypto'
+
+// A successful DSH settlement follows its request on the surface. Keep only
+// numbers and a header fingerprint, never a second copy of the conversation.
+const estimates = new WeakMap()
+function fingerprint(route, tools) {
+  return createHash('sha256').update(JSON.stringify([
+    route.provider, route.model, route.reasoningEffort ?? 'high', tools ?? [],
+  ])).digest('hex')
+}
+
+export function recordEstimate(session, route, stats) {
+  const { nodes, replaceGeneration } = session.surface
+  estimates.set(session, {
+    index: nodes.length, last: nodes.at(-1), generation: replaceGeneration,
+    header: fingerprint(route, route.tools), total: stats.total - (stats.overhead ?? 0), media: stats.media,
+  })
+}
+
+function receipt(session, route, tools) {
+  const prior = estimates.get(session)
+  if (!prior || prior.generation !== session.surface.replaceGeneration) return
+  const nodes = session.surface.nodes
+  if (prior.index >= nodes.length || nodes[prior.index - 1] !== prior.last ||
+      prior.header !== fingerprint(route, tools)) return
+  const event = session.eventAt(nodes[prior.index])
+  if (event.type !== 'assistant/message') return
+  const usage = event.data.usage ?? event.data.stream?.findLast(r => r.type === 'chunk' && r.chunk.type === 'usage')?.chunk.usage
+  if (!usage) return
+  const actual = usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+  if (!Number.isSafeInteger(actual) || actual <= 0) return
+  return { actual, estimate: prior.total, media: prior.media }
+}
+
+function requestOptions(ctx, route) {
+  return {
+    reasoningEffort: route.reasoningEffort, system: route.system, toolHistory: route.toolHistory,
+    fileText: ctx.llm?.fileRequestText?.bind(ctx.llm),
+    priceImages: images => ctx.llm?.imageRequestPricing?.(route.provider, route.model)?.priceImages(images),
+  }
+}
+
+// A provider may inject additional instructions. Preserve positive overhead
+// only on an unchanged request prefix. Never discount the local safety check.
+function includeReceipt(stats, session, route, tools) {
+  const previous = receipt(session, route, tools)
+  if (!previous) return
+  stats.previous = previous
+  if (previous.media || stats.media) return
+  stats.overhead = Math.max(0, previous.actual - previous.estimate)
+  stats.total += stats.overhead
+  stats.other += stats.overhead
+}
+
+export function checkRequest(ctx, session, tokenizer, req) {
+  const stats = countRequest(tokenizer, req.messages, req.tools, ctx.tokenMeter, requestOptions(ctx, req))
+  if (tokenizer.template) includeReceipt(stats, session, req, req.tools)
+  return stats
+}
+
 // Message objects in the DSH surface are immutable. Never retain the transcript
 // after DSH has released it, and never reuse counts across tokenizers.
 const caches = new WeakMap()
@@ -35,7 +96,8 @@ function measureMessage(tokenizer, message, meter) {
   return result
 }
 
-export function countRequest(tokenizer, messages, tools, meter) {
+export function countRequest(tokenizer, messages, tools, meter, options = {}) {
+  if (tokenizer.template) return countDeepSeek(tokenizer, messages, tools, meter, options)
   const stats = empty()
   for (const message of messages) add(stats, measureMessage(tokenizer, message, meter))
   const schema = tools?.length ? tokenizer.breakdown(JSON.stringify(tools)) : empty()
@@ -53,6 +115,21 @@ export function measureStep(ctx, session, selection, pending, tokenizer) {
   if (!tokenizer) {
     const added = pending.reduce((n, m) => n + meter.estimateMessage(m), 0)
     return { total: measured.totalTokens + added, nodes: measured.nodes }
+  }
+  if (tokenizer.template) {
+    const messages = measured.nodes.map(node => session.deriveEventMessage(session.eventAt(node.seq)))
+    const costs = new Array(messages.length).fill(0)
+    const route = {
+      ...selection, reasoningEffort: selection.reasoningEffort ?? (same ? header.config.reasoningEffort : undefined),
+      toolHistory: session.toolHistory?.(),
+    }
+    const stats = countRequest(tokenizer, messages.concat(pending), header?.tools, meter, {
+      ...requestOptions(ctx, route),
+      nodes: measured.nodes, costs,
+    })
+    if (same) includeReceipt(stats, session, route, header.tools)
+    const nodes = measured.nodes.map(({ seq }, i) => ({ seq, tokens: costs[i] }))
+    return { ...stats, nodes }
   }
   const stats = countRequest(tokenizer, pending, header?.tools, meter)
   const pendingTokens = stats.total - stats.tools
