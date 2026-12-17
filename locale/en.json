@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Auto Compressor",
-    "description": "Improves DSH’s automatic context compression by replacing the entire compression workflow to help models stay focused and avoid drifting from the original goal."
+    "description": "Improves DSH’s existing context compression process to help models stay focused and avoid drifting from the original goal."
   }
 }

@@ -6,8 +6,8 @@
       "name": "dsh-auto-compressor",
       "title": { "en": "Auto Compressor", "zh": "上下文自动压缩" },
       "description": {
-        "en": "Improves DSH’s automatic context compression by replacing the entire compression workflow to help models stay focused and avoid drifting from the original goal.",
-        "zh": "改进了dsh自动上下文压缩，完全替换了对现有dsh的压缩过程以缓解模型注意力涣散和目标偏移"
+        "en": "Improves DSH’s existing context compression process to help models stay focused and avoid drifting from the original goal.",
+        "zh": "改进了 DSH 现有的上下文压缩过程，以缓解模型注意力涣散和目标偏移。"
       },
       "icon": "./icon.svg",
       "author": "HPchick",
