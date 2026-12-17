@@ -1,0 +1,13 @@
+# Web isolates the preset's own compaction engine. Enable the host service for
+# this plugin without adding another automatic pre-step listener.
+- id: compaction-basic
+  disabled: false
+  config:
+    auto: false
+- insert:
+    - id: dsh-auto-compressor
+      name: dsh-auto-compressor
+      config:
+        threshold: 258000
+        undoThreshold: 370000
+        toolTextLimit: 8192

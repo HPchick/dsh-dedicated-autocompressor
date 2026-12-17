@@ -1,0 +1,227 @@
+import { budgetFor } from './policy.mjs'
+import { resolveTokenizer } from './tokenizers.mjs'
+import { chooseRange, countRequest, measureStep } from './measure.mjs'
+import { activeCheckpoint, editCheckpoint, latestCheckpoint, pruneTools, recallText, replaceCheckpoint } from './history.mjs'
+import { registerSettings } from './settings.mjs'
+import { summaryStream } from './summary.mjs'
+export { Config } from './settings.mjs'
+
+export const name = 'dsh-auto-compressor'
+export const inject = ['llm', 'tokenMeter', 'compaction', 'commands']
+const overflow = 'CONTEXT_WINDOW_EXCEEDED'
+
+function routeKey({ provider, model }) {
+  return provider + '/' + model
+}
+
+function plan(info, full, undo, config, requested) {
+  const contextWindow = info.context?.contextWindow
+  const output = requested ?? info.defaultMaxTokens
+  const target = budgetFor({ contextWindow, full, undo, config })
+  if (!full) {
+    // For a large route the real window may still cover the whole default
+    // completion. This tier owns no output controls.
+    const spare = (contextWindow ?? target.window) - (output ?? 0) - target.reserve
+    return { ...target, threshold: Math.max(1, Math.min(target.threshold, spare)) }
+  }
+  return { ...target, output }
+}
+
+function describe(route, stats, budget, full) {
+  const header = route + (full ? ' · 离线分词' : ' · 仅自动压缩')
+  const available = Math.max(0, budget.inputLimit - stats.total)
+  const details = full ? '汉字 ' + stats.chinese + ' · 英文 ' + stats.english +
+    ' · 其他及格式 ' + stats.other + ' · 其中工具定义 ' + stats.tools + '\n' +
+    '按当前输入可用输出约 ' + Math.min(available, budget.output ?? available) +
+    ' · 安全余量 ' + budget.reserve + '\n' : ''
+  return header + '\n预计输入 ' + stats.total + ' · 压缩阈值 ' + budget.threshold +
+    (full ? ' · 窗口上限 ' + budget.window : '') + '\n' + details +
+    (full ? '可使用 /ctx undo 在下一次请求临时展开最近摘要。' : '使用 DSH 计量器。')
+}
+
+export function apply(ctx, config = {}) {
+  const settings = registerSettings(ctx, config)
+  const states = new WeakMap()
+  const running = new Map()
+  function stateOf(agent) {
+    if (!states.has(agent)) states.set(agent, {})
+    return states.get(agent)
+  }
+  function restore(agent) {
+    const state = stateOf(agent)
+    const saved = state.restore
+    if (!saved) return
+    if (agent.session.surface.nodes.includes(saved.expanded.seq)) {
+      replaceCheckpoint(agent.session, saved.expanded, saved.original.data.content, saved.source)
+    }
+    delete state.restore
+  }
+  ctx.effect(() => ctx.commands.register({
+    name: 'ctx', definitionId: name, description: '查看多模型上下文预算，或用 undo 临时展开最近的摘要',
+    // Workspace edits travel through the session-authorized command RPC. Do not
+    // duplicate their contents in the command history or the command card.
+    recordInput: false,
+    async handler({ agent, rawInput, signal }) {
+      let action = rawInput.trim()
+      const state = stateOf(agent)
+      let target
+      if (action.startsWith('{')) {
+        let request
+        try { request = JSON.parse(action) } catch { return { kind: 'error', text: '摘要操作格式有误。' } }
+        if (agent.status !== 'idle') return { kind: 'error', text: '请在回答结束后重试。' }
+        target = activeCheckpoint(agent.session, request.seq)
+        if (!target) return { kind: 'error', text: '此版本已被编辑或并入后续摘要，无法再修改。' }
+        if (request.action === 'edit') {
+          try {
+            const edited = editCheckpoint(agent.session, target, request.text)
+            if (state.undo?.seq === target.seq) state.undo.seq = edited.seq
+            return { kind: 'success', text: '已更新压缩摘要。' }
+          } catch (error) { return { kind: 'error', text: error.message } }
+        }
+        if (request.action !== 'undo') return { kind: 'error', text: '未知摘要操作。' }
+        action = 'undo'
+      }
+      if (action === 'cancel') {
+        delete state.undo
+        return { kind: 'success', text: '已取消临时展开。' }
+      }
+      const selection = agent.model.current()
+      if (!selection) return { kind: 'error', text: '尚未选择模型。' }
+      const { provider, model } = selection
+      const options = settings()
+      const tokenizer = resolveTokenizer(provider, model, options)
+      if (action === 'undo') {
+        if (!tokenizer) return { kind: 'error', text: '此模型仅支持自动压缩。' }
+        if (agent.status !== 'idle') return { kind: 'error', text: '请在回答结束后重试。' }
+        const checkpoint = target ?? latestCheckpoint(agent.session)
+        if (!checkpoint) return { kind: 'error', text: '没有可展开的摘要。' }
+        state.undo = { route: routeKey(selection), seq: checkpoint.seq }
+        return { kind: 'success', text: '下一次请求将临时重读原文，随后恢复摘要。可用 /ctx cancel 取消。' }
+      }
+      if (action) return { kind: 'error', text: '用法 /ctx、/ctx undo、/ctx cancel' }
+      const info = await ctx.llm.resolveModelInfo(provider, model, signal)
+      const undo = state.undo?.route === routeKey(selection)
+      const budget = plan(info, !!tokenizer, undo, options, agent.options.maxTokens)
+      const stats = measureStep(ctx, agent.session, selection, [], tokenizer)
+      return { kind: 'success', text: describe(routeKey(selection), stats, budget, !!tokenizer) }
+    },
+  }))
+
+  ctx.on('agent/pre-step', async ({ agent, signal, modelSelection }, next) => {
+    const decision = await next()
+    if (decision.kind !== 'enter' || signal.aborted) return decision
+    const session = agent.session
+    const state = stateOf(agent)
+    restore(agent)
+    const options = settings()
+    const { provider, model } = modelSelection
+    const route = routeKey(modelSelection)
+    const tokenizer = resolveTokenizer(provider, model, options)
+    const info = await ctx.llm.resolveModelInfo(provider, model, signal)
+    signal.throwIfAborted()
+    const pending = decision.messages
+    const measure = () => measureStep(ctx, session, modelSelection, pending, tokenizer)
+    let recall = false
+    if (tokenizer && state.undo?.route === route) {
+      const checkpoint = activeCheckpoint(session, state.undo.seq)
+      if (checkpoint) {
+        const { text, source } = recallText(session, checkpoint)
+        const expanded = replaceCheckpoint(session, checkpoint, [{ type: 'text', text }], source)
+        state.restore = { expanded, source, original: checkpoint }
+        recall = true
+      }
+    }
+    delete state.undo
+    const budget = plan(info, !!tokenizer, recall, options, agent.options.maxTokens)
+    let stats = measure()
+    if (recall && stats.total >= budget.threshold) {
+      restore(agent)
+      throw new Error('展开后的上下文超出临时预算，已保留摘要和待发送消息。')
+    }
+    if (stats.total >= budget.threshold && tokenizer && !recall) {
+      if (pruneTools(ctx, session, tokenizer, options.toolTextLimit ?? 8192)) stats = measure()
+    }
+    for (let i = 0; i < 2 && stats.total >= budget.threshold; i++) {
+      const retain = i === 0 ? Math.floor(budget.threshold * 0.16) : 0
+      const range = chooseRange(session, stats.nodes, retain, pending.some(m => m.source.kind === 'user'))
+      if (!range) break
+      const before = stats.total
+      await ctx.compaction.compactRegion(range.start, range.end, agent, signal)
+      signal.throwIfAborted()
+      stats = measure()
+      if (stats.total >= before) break
+    }
+    // Throw before step/start, so DSH returns the claimed input to its inbox.
+    if (tokenizer && stats.total >= budget.inputLimit) {
+      throw new Error('输入超出安全窗口，已保留待发送消息。请缩短输入或减少工具输出。')
+    }
+    if (stats.total >= budget.threshold) {
+      ctx.logger.warn('没有足够的可压缩历史，已保留当前输入。' + route + ' 预计 ' + stats.total + ' token')
+    }
+    state.step = { route, tokenizer, budget, info, total: stats.total, retried: false, recall }
+    running.set(session.id, state)
+    return decision
+  }, { prepend: true })
+
+  // rc.2 has no newer per-request control hook. Undo a previous clamp before
+  // carrying a header to another route. Never raise a caller's explicit cap.
+  ctx.on('agent/request', async ({ agent }, next) => {
+    const request = await next()
+    const state = stateOf(agent)
+    const step = state.step
+    let original = request.maxTokens
+    if (state.clamp && original === state.clamp.value) original = state.clamp.original
+    delete state.clamp
+    let max = original
+    if (step?.tokenizer && step.route === routeKey(request)) {
+      const available = step.budget.inputLimit - step.total
+      const requested = original ?? step.info.defaultMaxTokens
+      if (requested !== undefined && requested > available) {
+        max = Math.max(1, available)
+        state.clamp = { original, value: max }
+      }
+    }
+    if (max === request.maxTokens) return request
+    const updated = { ...request }
+    if (max === undefined) delete updated.maxTokens
+    else updated.maxTokens = max
+    return updated
+  })
+
+  // A refreshed system section or a new tool schema can first appear here.
+  // Refuse the over-budget request before entering the adapter, never mid-stream.
+  ctx.on('llm/stream', (req, next) => {
+    if (req.purpose === 'compaction') return summaryStream(ctx, req, next, settings())
+    const step = running.get(req.sessionId)?.step
+    if (!step?.tokenizer || req.purpose || step.route !== routeKey(req)) return next()
+    const actual = countRequest(step.tokenizer, req.messages, req.tools, ctx.tokenMeter)
+    const output = req.maxTokens ?? step.info.defaultMaxTokens ?? 0
+    const limit = step.recall ? step.budget.threshold : step.budget.inputLimit
+    if (actual.total + output <= step.budget.window && actual.total < limit) return next()
+    return (async function* () {
+      const failure = { code: overflow, message: '请求含系统提示和工具后超出安全窗口，未发送到模型。' }
+      yield { type: 'finish', reason: { kind: 'error', failure } }
+    })()
+  }, { prepend: true })
+
+  ctx.on('agent/request-error', async ({ agent, signal, failure }, next) => {
+    const state = stateOf(agent)
+    const step = state.step
+    if (signal.aborted || failure.code !== overflow || !step || step.retried) return next()
+    step.retried = true
+    if (step.recall) {
+      restore(agent)
+      step.recall = false
+      return { kind: 'retry' }
+    }
+    const generation = agent.session.surface.replaceGeneration
+    await ctx.compaction.compactIfNeeded(agent, 'context-overflow', signal)
+    return agent.session.surface.replaceGeneration > generation && !signal.aborted ? { kind: 'retry' } : next()
+  })
+  ctx.on('agent/status', ({ agent, status }) => {
+    if (status !== 'idle') return
+    running.delete(agent.session.id)
+    restore(agent)
+    delete stateOf(agent).step
+  })
+}
