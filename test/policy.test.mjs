@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { budgetFor, trimToolText } from '../src/policy.mjs'
+import { budgetFor, outputRoom, trimToolText } from '../src/policy.mjs'
 
 test('global cap, output and margin', () => {
   assert.deepEqual(budgetFor({ contextWindow: 1_000_000, maxTokens: 8192 }), {
-    window: 384000, threshold: 258000, inputLimit: 371712, reserve: 12288,
+    window: 384000, capacity: 1000000, output: 8192, threshold: 258000,
+    inputLimit: 384000, preferredInput: 384000, reserve: 4096,
   })
 })
 
@@ -15,6 +16,9 @@ test('undo relaxation is exclusive to full mode and bounded by available input',
     }
   }
   assert.equal(budgetFor({ full: true, undo: true, maxTokens: 32000 }).threshold, 347904)
+  const large = budgetFor({ contextWindow: 1048576, full: true, undo: true, maxTokens: 256000 })
+  assert.equal(large.threshold, 370000)
+  assert.ok(outputRoom(large, 369999) >= 256000)
 })
 
 test('config can lower thresholds', () => {
@@ -29,9 +33,10 @@ test('config can lower thresholds', () => {
 test('small windows scale down and exhausted windows have zero input', () => {
   assert.equal(budgetFor({ contextWindow: 4096 }).threshold, 3276)
   assert.deepEqual(budgetFor({ contextWindow: 4096, maxTokens: 1024 }), {
-    window: 4096, threshold: 2990, inputLimit: 2990, reserve: 1106,
+    window: 4096, capacity: 4096, output: 1024, threshold: 2990, inputLimit: 4014,
+    preferredInput: 2990, reserve: 82,
   })
-  assert.equal(budgetFor({ contextWindow: 1024, maxTokens: 2048 }).inputLimit, 0)
+  assert.equal(budgetFor({ contextWindow: 1024, maxTokens: 2048 }).preferredInput, 0)
 })
 
 const chars = value => value.length

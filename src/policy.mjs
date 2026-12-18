@@ -1,18 +1,24 @@
-const WINDOW_CAP = 384_000
+export const INPUT_CAP = 384_000
 
 function lower(value, cap) {
   return Number.isSafeInteger(value) && value > 0 ? Math.min(value, cap) : cap
 }
 
 export function budgetFor({ contextWindow, maxTokens, full, undo, config = {} }) {
-  const window = lower(contextWindow, WINDOW_CAP)
-  const output = Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : 0
-  const margin = Math.min(4096, Math.ceil(window * 0.02))
-  const reserve = Math.min(window, output + margin)
-  const inputLimit = window - reserve
+  // DSH limits what it sends. Completions use the provider's full context.
+  const capacity = Number.isSafeInteger(contextWindow) && contextWindow > 0 ? contextWindow : INPUT_CAP
+  const window = Math.min(capacity, INPUT_CAP)
+  const output = Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : undefined
+  const reserve = Math.min(4096, Math.ceil(window * 0.02))
+  const inputLimit = Math.min(window, capacity - reserve)
+  const preferredInput = Math.max(0, Math.min(inputLimit, capacity - reserve - (output ?? 0)))
   const normal = Math.min(lower(config.threshold, 258_000), Math.floor(window * 0.8))
   const target = full && undo ? Math.max(normal, lower(config.undoThreshold, 370_000)) : normal
-  return { window, threshold: Math.min(target, inputLimit), inputLimit, reserve }
+  return { window, capacity, output, threshold: Math.min(target, preferredInput), inputLimit, preferredInput, reserve }
+}
+
+export function outputRoom(budget, input) {
+  return Math.max(0, budget.capacity - input - budget.reserve)
 }
 
 // Move a UTF-16 cut away from the interior of a surrogate pair.

@@ -1,4 +1,4 @@
-import { budgetFor } from './policy.mjs'
+import { budgetFor, INPUT_CAP } from './policy.mjs'
 import { resolveTokenizer } from './tokenizers.mjs'
 import { measureStep } from './measure.mjs'
 
@@ -44,7 +44,11 @@ function makeReader(ctx, settings) {
     if (!route) return
     const config = settings()
     const tokenizer = resolveTokenizer(route.provider, route.model, config)
-    if (!tokenizer) return
+    if (!tokenizer) {
+      // Keep DSH's own estimate, but use the same local ceiling as /ctx.
+      if (context?.contextWindow > INPUT_CAP) return { contextPressure: { contextWindow: INPUT_CAP } }
+      return
+    }
     const previous = cache.get(subject)
     // Appends grow the list. Replacements (including edits of the same
     // length) and in-place message projections advance contentGeneration.

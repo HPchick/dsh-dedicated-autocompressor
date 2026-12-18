@@ -3,7 +3,14 @@
 export async function resolveSummary(ctx, request, settings) {
   const { summaryModel: choice, summaryEffort } = settings
   const { provider: origin, model: current, signal } = request
-  if (choice === 'current') return
+  if (choice === 'current') {
+    // Compaction can run before the next header records an effort change.
+    // Keep DSH's destination when switching routes. Effort IDs are model-specific.
+    if (!request.sessionId) return
+    const selection = ctx.agents.get(request.sessionId)?.model.current()
+    if (!selection || selection.provider !== origin || selection.model !== current) return
+    return selection
+  }
   const split = choice.indexOf('/')
   const provider = split < 0 ? origin : choice.slice(0, split)
   const model = choice.slice(split + 1)

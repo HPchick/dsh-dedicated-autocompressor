@@ -62,7 +62,7 @@ async function start(t, model, config = {}, options = {}) {
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
         return
       }
-      const text = req.purpose === 'compaction' ? (options.summary ?? 'Checkpoint.') : 'OK'
+      const text = req.purpose === 'compaction' ? (options.summary ?? 'Checkpoint.') : (options.reply ?? 'OK')
       if (options.reasoning && !req.purpose) {
         yield { type: 'block-start', index: 1, blockType: 'reasoning' }
         yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: options.reasoning } }
@@ -296,7 +296,7 @@ run('the DSH live meter and reconnect baseline use /ctx, preserving actual usage
   })
   await send('请作答\n'.repeat(100))
   const { text } = await command('/ctx')
-  assert.match(text, /压缩阈值 258000 · 窗口上限 384000 · 模型窗口 1048576/)
+  assert.match(text, /压缩阈值 258000 · 输入上限 384000 · 模型窗口 1048576/)
   assert.ok(assertReading(live, snapshot, text, 384000) > 2202)
   assert.equal(live.contextPressure.pressureTokens, 2202)
   assert.deepEqual(ctx.tokenMeter.contextPressure(agent.session), { pressureTokens: 2202, contextWindow: 1048576 })
@@ -311,8 +311,9 @@ run('the DSH live meter and reconnect baseline use /ctx, preserving actual usage
 run('without usage, edits, compaction and model switches update the native meter', async t => {
   const { ctx, agent, send, command, live, snapshot } = await start(t, 'deepseek-flash', { threshold: 1400 }, { observe: true })
   const verify = async () => assertReading(live, snapshot, (await command('/ctx')).text, 8192)
-  await send('上下文 工具\n'.repeat(290))
+  await send('上下文 工具\n'.repeat(240))
   const initial = await verify()
+  assert.ok(initial < 1400)
   await send('继续' + '上下文 工具\n'.repeat(200))
   assert.ok(await verify() < initial)
   async function edit(text) {
@@ -364,6 +365,31 @@ run('V4 Pro and high reasoning are the summary defaults, leaving the conversatio
   const receipt = (await agent.session.readEvents()).find(e => e.type === 'compaction/summary')
   assert.equal(receipt.data.model, 'deepseek-v4-pro')
 })
+run('following the conversation uses the newly selected effort before the next request header exists', async t => {
+  const { calls, send, agent } = await start(t, 'deepseek-flash', {
+    threshold: 1000, summaryModel: 'current', summaryEffort: 'high',
+  }, { catalog: { local: { 'deepseek-flash': thinking } } })
+  await send('上下文\n'.repeat(245))
+  assert.equal(calls.length, 1)
+  agent.model.select({ provider: 'local', model: 'deepseek-flash', reasoningEffort: 'max' })
+  await send('工具\n'.repeat(190))
+  assert.deepEqual(calls.map(r => [r.purpose ?? 'main', r.reasoningEffort]), [
+    ['main', 'low'], ['compaction', 'max'], ['main', 'max'],
+  ])
+})
+run('manual compaction follows off and returns to the conversation default when cleared', async t => {
+  const { ctx, calls, send, agent } = await start(t, 'plain', {
+    summaryModel: 'current', summaryEffort: 'high',
+  }, { catalog: { local: { plain: thinking } }, window: 65536 })
+  const route = { provider: 'local', model: 'plain' }
+  await send('a'.repeat(3200))
+  agent.model.select({ ...route, reasoningEffort: 'off' })
+  await compact(ctx, agent)
+  await send('b'.repeat(3200))
+  agent.model.select(route)
+  await compact(ctx, agent)
+  assert.deepEqual(calls.filter(r => r.purpose === 'compaction').map(r => r.reasoningEffort), ['off', 'low'])
+})
 run('an explicitly selected provider and effort apply only to compaction', async t => {
   const { calls, send } = await start(t, 'plain', { threshold: 1000, summaryModel: 'gateway/org/other', summaryEffort: 'max' },
     { catalog: { gateway: { 'org/other': thinking } } })
@@ -375,8 +401,9 @@ run('an explicitly selected provider and effort apply only to compaction', async
 })
 run('L1 includes incoming Chinese text, summarizes and recalls once', async t => {
   const { send, calls, command, agent } = await start(t, 'deepseek-flash', { threshold: 1400, undoThreshold: 4200 })
-  const first = '起点' + '上下文 工具\n'.repeat(290)
+  const first = '起点' + '上下文 工具\n'.repeat(240)
   await send(first)
+  assert.equal(calls.length, 1)
   await send('继续' + '上下文 工具\n'.repeat(200))
   assert.deepEqual(calls.map(r => r.purpose ?? 'main'), ['main', 'compaction', 'main'])
   const status = await command('/ctx')
@@ -390,7 +417,7 @@ run('L1 includes incoming Chinese text, summarizes and recalls once', async t =>
 })
 run('workspace edits preserve framing, reject stale actions and survive temporary recall', async t => {
   const { send, calls, command, agent } = await start(t, 'deepseek-flash', { threshold: 1400, undoThreshold: 4200 })
-  await send('原文标记' + '上下文 工具\n'.repeat(290))
+  await send('原文标记' + '上下文 工具\n'.repeat(240))
   await send('继续' + '上下文 工具\n'.repeat(200))
   const original = latestCheckpoint(agent.session)
   const action = (action, seq, text) => command('/ctx ' + JSON.stringify({ action, seq, text }))
@@ -452,25 +479,141 @@ run('a route switch clears L1-only capabilities and a temporary output limit', a
   assert.ok(calls.at(-1).maxTokens === undefined || calls.at(-1).maxTokens === 3500)
   assert.equal(calls.at(-1).model, 'unknown')
 })
-run('a 256k provider output default does not move the 258k trigger down to 124k', async t => {
-  const { command, send, calls } = await start(t, 'deepseek-flash', {}, { window: 1000000, output: 256000 })
+run('a 384k local input cap preserves the full 256k output on a 1M route', async t => {
+  const { command, send, calls, agent } = await start(t, 'deepseek-flash', {}, { window: 1048576, output: 256000 })
   assert.match((await command('/ctx')).text, /258000.*384000/)
   await send('上下文\n'.repeat(67000))
   assert.equal(calls.length, 1)
-  assert.ok(calls[0].maxTokens < 256000 && calls[0].maxTokens > 200000)
+  assert.equal(calls[0].maxTokens, 256000)
+  assert.equal(agent.session.requestContext().contextWindow, 1048576)
+  assert.match((await command('/ctx')).text, /可用输出约 256000/)
+  assert.doesNotMatch(JSON.stringify(calls[0].messages), /384000|258000/)
 })
-for (const total of [257999, 258000]) {
-  run('DeepSeek V4 Pro automatic compression boundary at ' + total + ' input tokens', async t => {
-    const { send, calls, live, snapshot, command } = await start(t, 'deepseek-v4-pro', {}, {
-      window: 1000000, observe: true,
-    })
-    // Calibrate the fixed system/tool prefix from the first wire request.
-    // The reply and second turn add six control/content tokens before its text.
-    await send('上下文\n'.repeat(100) + '你好')
-    const first = countRequest(resolveTokenizer('local', 'deepseek-v4-pro'), calls[0].messages, calls[0].tools)
-    const n = total - first.total - 6
-    await send('上下文\n'.repeat(Math.floor(n / 2)) + (n % 2 ? '你好' : ''))
-    assert.equal(calls.filter(call => call.purpose === 'compaction').length, total === 258000 ? 1 : 0)
-    assertReading(live, snapshot, (await command('/ctx')).text, 384000)
+run('a smaller route compacts early to keep its output budget intact', async t => {
+  const { command, send, calls } = await start(t, 'deepseek-flash', {}, { window: 8192, output: 4000 })
+  assert.match((await command('/ctx')).text, /压缩阈值 4028/)
+  await send('上下文\n'.repeat(1200))
+  await send('继续\n'.repeat(1050))
+  assert.deepEqual(calls.map(r => r.purpose ?? 'main'), ['main', 'compaction', 'main'])
+  assert.equal(calls.at(-1).maxTokens, 4000)
+})
+run('temporary rereading preserves a 256k completion without revealing local limits', async t => {
+  const { calls, command, send } = await start(t, 'deepseek-flash', { threshold: 1400 },
+    { window: 1048576, output: 256000 })
+  await send('old-message ' + '上下文 工具\n'.repeat(240))
+  await send('继续' + '上下文 工具\n'.repeat(200))
+  assert.equal((await command('/ctx undo')).kind, 'success')
+  assert.match((await command('/ctx')).text, /压缩阈值 370000/)
+  await send('回顾')
+  const last = calls.at(-1)
+  assert.equal(last.maxTokens, 256000)
+  assert.match(JSON.stringify(last.messages), /old-message/)
+  assert.doesNotMatch(JSON.stringify(last.messages), /384000|370000|258000/)
+})
+run('the input ceiling also holds with the native DSH meter and no local tokenizer', async t => {
+  const { send, calls, command, agent, snapshot } = await start(t, 'plain', {}, { window: 1048576, output: 256000 })
+  await send('hello')
+  assert.equal(snapshot().contextPressure.contextWindow, 384000)
+  assert.match((await command('/ctx')).text, /输入上限 384000/)
+  await send('x'.repeat(1600000), true)
+  assert.equal(calls.filter(r => !r.purpose).length, 1)
+  assert.equal(agent.inbox.nextTurn.length, 1)
+})
+run('an oversized native request stays queued when the remaining window cannot cover output', async t => {
+  const { calls, send, agent } = await start(t, 'plain', {}, { window: 4096, output: 3500 })
+  await send('a'.repeat(4000), true)
+  assert.equal(calls.length, 0)
+  assert.equal(agent.inbox.nextTurn.length, 1)
+})
+// Calibrate the fixed system/tool prefix from an actual request. The first
+// reply and second turn add six tokens before the new prompt's text.
+const fill = n => '上下文\n'.repeat(Math.floor(n / 2)) + (n % 2 ? '你好' : '')
+const wireSize = req => countRequest(resolveTokenizer('local', 'deepseek-v4-pro'), req.messages, req.tools).total
+async function nearLimit(t, input, reply = 'OK') {
+  const options = { window: 1048576, output: 256000, observe: true }
+  const fixture = await start(t, 'deepseek-v4-pro', {}, options)
+  await fixture.send(fill(200))
+  options.reply = reply
+  const prompt = fill(input - wireSize(fixture.calls[0]) - 6)
+  await fixture.send(prompt)
+  options.reply = 'OK'
+  return { ...fixture, prompt }
+}
+
+for (const input of [257999, 258000]) {
+  run('DeepSeek V4 Pro checks ' + input + ' before dispatch and again after the reply', async t => {
+    const { calls, prompt, live, snapshot, command } = await nearLimit(t, input)
+    // At 257999 the reply tips it over. At 258000 the pending message does.
+    assert.deepEqual(calls.map(c => c.purpose ?? 'main'), input === 257999
+      ? ['main', 'main', 'compaction'] : ['main', 'compaction', 'main'])
+    const req = calls.findLast(c => !c.purpose)
+    assert.equal(req.maxTokens, 256000)
+    assert.ok(req.messages.at(-1).content[0].text === prompt)
+    assert.ok(wireSize(req) < 258000)
+    if (input === 258000) assert.ok(!calls[1].messages.some(m => m.content.some(b => b.text === prompt)))
+    assert.ok(assertReading(live, snapshot, (await command('/ctx')).text, 384000) < 258000)
   })
 }
+
+run('257k plus a full completion can pass 384k and compact before idle without a third message', async t => {
+  const reply = fill(255998)
+  const { agent, calls, snapshot } = await nearLimit(t, 257000, reply)
+  assert.equal(wireSize(calls[1]), 257000)
+  assert.equal(calls[1].maxTokens, 256000)
+  assert.deepEqual(calls.map(c => c.purpose ?? 'main'), ['main', 'main', 'compaction'])
+  const events = (await agent.session.readEvents()).map(e => e.type)
+  assert.ok(events.lastIndexOf('assistant/message') < events.lastIndexOf('step/end'))
+  assert.ok(events.lastIndexOf('step/end') < events.lastIndexOf('compaction/start'))
+  assert.ok(events.lastIndexOf('compaction/end') < events.lastIndexOf('turn/end'))
+  assert.ok(agent.session.deriveMessages().at(-1).content[0].text === reply)
+  assert.ok(snapshot().contextPressure.projectedTokens < 258000)
+})
+
+run('an answer reaching exactly 258000 compacts once with no extra user input', async t => {
+  // The closing markers add two more tokens to the 998 text tokens.
+  const { calls, frames, snapshot, send } = await nearLimit(t, 257000, fill(998))
+  assert.ok(frames.some(f => f.changes.some(c => c.key === 'contextPressure' && c.val.projectedTokens === 258000)))
+  assert.deepEqual(calls.map(c => c.purpose ?? 'main'), ['main', 'main', 'compaction'])
+  assert.ok(snapshot().contextPressure.projectedTokens < 258000)
+  await send('继续')
+  assert.deepEqual(calls.map(c => c.purpose ?? 'main'), ['main', 'main', 'compaction', 'main'])
+})
+
+run('the native meter can trigger end-of-turn compression without a local tokenizer', async t => {
+  const options = { reply: 'b'.repeat(2000), output: 2000 }
+  const { calls, agent, send } = await start(t, 'no-tokenizer', { threshold: 1000 }, options)
+  await send('a'.repeat(2900))
+  assert.deepEqual(calls.map(c => c.purpose ?? 'main'), ['main', 'compaction'])
+  assert.equal(agent.session.deriveMessages().at(-1).content[0].text, options.reply)
+})
+
+run('a settled 257999 waits for new input, which stays verbatim outside the summary', async t => {
+  const { send, calls, snapshot, agent } = await nearLimit(t, 257000, fill(997))
+  assert.equal(snapshot().contextPressure.projectedTokens, 257999)
+  assert.equal(calls.length, 2)
+  const next = '请保留这一条新消息。\n  exact spacing / 例子 😀'
+  await send(next)
+  assert.deepEqual(calls.map(c => c.purpose ?? 'main'), ['main', 'main', 'compaction', 'main'])
+  assert.ok(!JSON.stringify(calls[2].messages).includes('请保留这一条新消息'))
+  assert.equal(calls[3].messages.at(-1).content[0].text, next)
+  assert.equal(agent.session.deriveMessages().at(-2).content[0].text, next)
+})
+
+run('a failed end-of-turn summary keeps the answer successful and retries before the next input', async t => {
+  const options = { reply: fill(200), summary: fill(2000) }
+  const { calls, agent, send, errors } = await start(t, 'deepseek-flash', { threshold: 1000 }, options)
+  await send(fill(460))
+  assert.deepEqual(calls.map(c => c.purpose ?? 'main'), ['main', 'compaction'])
+  assert.equal(latestCheckpoint(agent.session), undefined)
+  assert.equal(agent.session.deriveMessages().at(-1).content[0].text, options.reply)
+  const events = await agent.session.readEvents()
+  assert.ok(events.find(e => e.type === 'compaction/end').data.error)
+  assert.equal(events.at(-1).data.reason.kind, 'completed')
+  options.summary = 'Short summary.'
+  options.reply = 'OK'
+  await send('请继续')
+  assert.deepEqual(calls.map(c => c.purpose ?? 'main'), ['main', 'compaction', 'compaction', 'main'])
+  assert.equal(calls.at(-1).messages.at(-1).content[0].text, '请继续')
+  assert.ok(latestCheckpoint(agent.session))
+  assert.deepEqual(errors, [])
+})

@@ -1,4 +1,4 @@
-import { budgetFor } from './policy.mjs'
+import { budgetFor, outputRoom } from './policy.mjs'
 import { resolveTokenizer } from './tokenizers.mjs'
 import { chooseRange, checkRequest, measureStep, recordEstimate } from './measure.mjs'
 import { activeCheckpoint, editCheckpoint, latestCheckpoint, pruneTools, recallText, replaceCheckpoint } from './history.mjs'
@@ -10,7 +10,7 @@ import { openArchive } from './recall-archive.mjs'
 export { Config } from './settings.mjs'
 
 export const name = 'dsh-dedicated-autocompressor'
-export const inject = ['llm', 'tokenMeter', 'compaction', 'commands', 'sessionProjections', 'tools']
+export const inject = ['llm', 'agents', 'tokenMeter', 'compaction', 'commands', 'sessionProjections', 'tools']
 const overflow = 'CONTEXT_WINDOW_EXCEEDED'
 
 function routeKey({ provider, model }) {
@@ -18,21 +18,34 @@ function routeKey({ provider, model }) {
 }
 
 function plan(info, full, undo, config, requested) {
-  const contextWindow = info.context?.contextWindow
-  const output = requested ?? info.defaultMaxTokens
-  const target = budgetFor({ contextWindow, full, undo, config })
-  if (!full) {
-    // For a large route the real window may still cover the whole default
-    // completion. This tier owns no output controls.
-    const spare = (contextWindow ?? target.window) - (output ?? 0) - target.reserve
-    return { ...target, threshold: Math.max(1, Math.min(target.threshold, spare)) }
+  return budgetFor({ contextWindow: info.context?.contextWindow, maxTokens: requested ?? info.defaultMaxTokens,
+    full, undo, config })
+}
+
+// Pending input counts towards the trigger but is not on the session surface
+// yet. With no fresh user input, keep the last answer or tool result intact.
+async function compactHistory(ctx, agent, signal, { tokenizer, options, threshold, measure, hasNewInput = false }) {
+  const { session } = agent
+  let stats = measure()
+  if (stats.total >= threshold && tokenizer && pruneTools(ctx, session, tokenizer, options.toolTextLimit ?? 8192)) {
+    stats = measure()
   }
-  return { ...target, output, contextWindow }
+  for (let i = 0; i < 2 && stats.total >= threshold; i++) {
+    const retain = i === 0 ? Math.floor(threshold * 0.16) : 0
+    const range = chooseRange(session, stats.nodes, retain, hasNewInput)
+    if (!range) break
+    const before = stats.total
+    await ctx.compaction.compactRegion(range.start, range.end, agent, signal)
+    signal.throwIfAborted()
+    stats = measure()
+    if (stats.total >= before) break
+  }
+  return stats
 }
 
 function describe(route, stats, budget, full) {
   const header = route + (full ? ' · 离线分词' : ' · 仅自动压缩')
-  const available = Math.max(0, budget.inputLimit - stats.total)
+  const available = outputRoom(budget, stats.total)
   const breakdown = stats.calls === undefined ? '' :
     ' · 工具调用 ' + stats.calls + ' · 工具结果 ' + stats.results + ' · 保留推理 ' + stats.reasoning +
     (stats.media ? ' · 附件 ' + stats.media : '')
@@ -44,8 +57,8 @@ function describe(route, stats, budget, full) {
     '按当前输入可用输出约 ' + Math.min(available, budget.output ?? available) +
     ' · 安全余量 ' + budget.reserve + '\n' : ''
   return header + '\n预计输入 ' + stats.total + ' · 压缩阈值 ' + budget.threshold +
-    (full ? ' · 窗口上限 ' + budget.window : '') +
-    (full && budget.contextWindow && budget.contextWindow !== budget.window ? ' · 模型窗口 ' + budget.contextWindow : '') +
+    ' · 输入上限 ' + budget.window +
+    (budget.capacity > budget.window ? ' · 模型窗口 ' + budget.capacity : '') +
     '\n' + details +
     (full ? '可使用 /ctx undo 在下一次请求临时展开最近摘要。' : '使用 DSH 计量器。')
 }
@@ -67,7 +80,7 @@ export async function apply(ctx, config = {}) {
     const step = stateOf(agent).step
     if (!step?.tokenizer) return 4096
     const current = measureStep(ctx, agent.session, agent.model.current(), [], step.tokenizer)
-    return step.budget.inputLimit - current.total - 256 - (step.recalled ?? 0)
+    return step.budget.preferredInput - current.total - 256 - (step.recalled ?? 0)
   }, (agent, tokens) => {
     const step = stateOf(agent).step
     if (step) step.recalled = (step.recalled ?? 0) + tokens
@@ -163,26 +176,15 @@ export async function apply(ctx, config = {}) {
     }
     delete state.undo
     const budget = plan(info, !!tokenizer, recall, options, agent.options.maxTokens)
-    let stats = measure()
+    const stats = recall ? measure() : await compactHistory(ctx, agent, signal, {
+      tokenizer, options, threshold: budget.threshold, measure, hasNewInput: pending.some(m => m.source.kind === 'user'),
+    })
     if (recall && stats.total >= budget.threshold) {
       restore(agent)
       throw new Error('展开后的上下文超出临时预算，已保留摘要和待发送消息。')
     }
-    if (stats.total >= budget.threshold && tokenizer && !recall) {
-      if (pruneTools(ctx, session, tokenizer, options.toolTextLimit ?? 8192)) stats = measure()
-    }
-    for (let i = 0; i < 2 && stats.total >= budget.threshold; i++) {
-      const retain = i === 0 ? Math.floor(budget.threshold * 0.16) : 0
-      const range = chooseRange(session, stats.nodes, retain, pending.some(m => m.source.kind === 'user'))
-      if (!range) break
-      const before = stats.total
-      await ctx.compaction.compactRegion(range.start, range.end, agent, signal)
-      signal.throwIfAborted()
-      stats = measure()
-      if (stats.total >= before) break
-    }
     // Throw before step/start, so DSH returns the claimed input to its inbox.
-    if (tokenizer && stats.total >= budget.inputLimit) {
+    if (stats.total >= budget.inputLimit || (!tokenizer && stats.total + (budget.output ?? 0) > budget.capacity)) {
       throw new Error('输入超出安全窗口，已保留待发送消息。请缩短输入或减少工具输出。')
     }
     if (stats.total >= budget.threshold) {
@@ -192,6 +194,27 @@ export async function apply(ctx, config = {}) {
     running.set(session.id, state)
     return decision
   }, { prepend: true })
+
+  // The answer is durable and the turn is still open, as required by DSH's
+  // automatic compactor. Only settled history counts here, not unused output.
+  ctx.on('agent/turn-stopping', async ({ agent, signal }) => {
+    const step = stateOf(agent).step
+    if (!step || signal.aborted) return
+    restore(agent)
+    const selection = step.session.requestHeader()?.config
+    if (!selection || routeKey(selection) !== step.route) return
+    try {
+      const options = settings()
+      const { threshold } = budgetFor({ contextWindow: step.info.context?.contextWindow, config: options })
+      const measure = () => measureStep(ctx, step.session, selection, [], step.tokenizer)
+      await compactHistory(ctx, agent, signal, { tokenizer: step.tokenizer, options, threshold, measure })
+    } catch (error) {
+      // A failed summary must not turn a completed answer into a failed turn.
+      // DSH records the failed attempt. Pre-step rechecks before the next call.
+      signal.throwIfAborted()
+      ctx.logger.warn('回答已保存，回合结束时压缩失败。下次请求前会重新检查。', error)
+    }
+  })
 
   // Undo the previous clamp before carrying a header to another route.
   // Never raise a caller's explicit cap.
@@ -204,7 +227,7 @@ export async function apply(ctx, config = {}) {
     delete state.clamp
     let max = original
     if (step?.tokenizer && step.route === routeKey(request)) {
-      const available = step.budget.inputLimit - step.total
+      const available = outputRoom(step.budget, step.total)
       const requested = original ?? step.info.defaultMaxTokens
       if (requested !== undefined && requested > available) {
         max = Math.max(1, available)
@@ -229,12 +252,13 @@ export async function apply(ctx, config = {}) {
         route && resolveTokenizer(route.provider, route.model, options) ? pending : undefined)
     }
     const step = running.get(req.sessionId)?.step
-    if (!step?.tokenizer || req.purpose || step.route !== routeKey(req)) return next()
-    const actual = checkRequest(ctx, step.session, step.tokenizer, req)
+    if (!step || req.purpose || step.route !== routeKey(req)) return next()
+    const actual = step.tokenizer ? checkRequest(ctx, step.session, step.tokenizer, req)
+      : { total: ctx.tokenMeter.measure(step.session).totalTokens }
     const output = req.maxTokens ?? step.info.defaultMaxTokens ?? 0
     const limit = step.recall ? step.budget.threshold : step.budget.inputLimit
-    if (actual.total + output <= step.budget.window && actual.total < limit) {
-      if (step.tokenizer.template) recordEstimate(step.session, req, actual)
+    if (actual.total + output <= step.budget.capacity && actual.total < limit) {
+      if (step.tokenizer?.template) recordEstimate(step.session, req, actual)
       return next()
     }
     return (async function* () {

@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
       removing: '删除后，下次请求会临时重读原文并放宽压缩上限，随后恢复摘要。',
       failedAction: '操作失败，请重新打开会话后重试。',
       compacting: '正在压缩上下文', stopped: '压缩已中断', completed: '压缩已结束', saved: '摘要已保存。',
-      about: '发送前，插件会把过长对话中的早期消息整理成摘要。原文仍在会话记录里，压缩不会打断正在生成的回答。',
+      about: '对话变长时，插件会把较早的消息整理成摘要。原文仍在会话记录里，压缩不会打断正在生成的回答。',
       usage: '查看当前对话用了多少空间，以及模型支持哪些功能。',
       recall: '让模型在下一次请求中重读最近一次压缩的文字，之后恢复摘要。',
       cancel: '在发出下一条消息前取消重读。',
@@ -27,11 +27,12 @@ window.__ModuleLoader__.load({
       resetModel: '恢复默认模型和思考强度',
       autoRoute: '只用于生成摘要。当前服务没有该模型时，沿用对话模型。',
       fixedRoute: '生成摘要时，会把待压缩的历史消息发送给所选服务。',
-      follow: '使用对话模型及其默认思考强度。', fixed: '不可调节', unavailableModel: '模型不可用',
+      follow: '压缩时沿用当前对话的思考强度，未指定时使用模型默认值。', followEffort: '跟随对话',
+      fixed: '不可调节', unavailableModel: '模型不可用',
       offLevel: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高',
       catalogError: '暂时无法读取 DSH 模型列表。请重新打开设置页。',
-      threshold: '何时自动压缩', thresholdHint: '数值越小，越早压缩。模型能容纳的内容较少时，插件会提前压缩。',
-      undoThreshold: '重读原文时的临时上限', undoThresholdHint: '320k 给回答多留一些空间，370k 能放下更多原文。',
+      threshold: '何时自动压缩', thresholdHint: '本地输入上限为 384k。插件优先保留模型的输出额度，空间不足时提前压缩历史。',
+      undoThreshold: '重读原文时的临时上限', undoThresholdHint: '370k 可重读更多原文。两档都会为输出预留空间。',
       toolTextLimit: '工具输出裁剪', toolTextLimitHint: '达到压缩阈值时，先缩短过长的工具输出，尽量保留开头、结尾和报错。仍然超限才生成摘要。',
       advanced: '高级设置 · 本地分词器', off: '关闭', tokens: '个 token', current: '当前值',
       tokenizerDir: '本地分词器目录', tokenizerDirHint: '填写 DSH 所在机器上的目录路径。留空使用随插件提供的分词器。',
@@ -51,7 +52,7 @@ window.__ModuleLoader__.load({
       removing: 'Delete rereads the original with a higher limit for one request, then restores the summary.',
       failedAction: 'Action failed. Reopen the session and retry.',
       compacting: 'Compressing context', stopped: 'Compression interrupted', completed: 'Compression finished', saved: 'Summary saved.',
-      about: 'As a conversation grows, the model summarizes older messages to make room for new ones. The originals stay in the session log. Compression runs before a request and never interrupts an answer in progress.',
+      about: 'As a conversation grows, older messages are summarized. The originals stay in the session log. Compression never interrupts an answer in progress.',
       usage: 'Check how much space the conversation uses and which features are available.',
       recall: 'Missing a detail? Let the model reread the text behind the latest summary for one request. The summary then returns.',
       cancel: 'Cancel the reread before sending your next message.',
@@ -60,11 +61,12 @@ window.__ModuleLoader__.load({
       resetModel: 'Reset model and reasoning effort',
       autoRoute: 'For summaries only. Uses the conversation model if this provider lacks the selected model.',
       fixedRoute: 'The selected provider receives the conversation history to summarize.',
-      follow: 'Uses the conversation model and its default reasoning effort.', fixed: 'Not adjustable', unavailableModel: 'Unavailable model',
+      follow: 'Uses the conversation’s reasoning effort, or the model default if none is selected.', followEffort: 'Follow conversation',
+      fixed: 'Not adjustable', unavailableModel: 'Unavailable model',
       offLevel: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max',
       catalogError: 'Could not load DSH models. Reopen settings to retry.',
-      threshold: 'When to compress', thresholdHint: 'Lower values trigger earlier. Smaller model windows may require earlier compression.',
-      undoThreshold: 'Temporary limit for rereading', undoThresholdHint: '320k leaves more room for the answer. 370k fits more original text.',
+      threshold: 'When to compress', thresholdHint: 'Local input is capped at 384k. History compresses earlier when needed to preserve the model’s output budget.',
+      undoThreshold: 'Temporary limit for rereading', undoThresholdHint: '370k fits more original text. Both settings reserve room for the answer.',
       toolTextLimit: 'Tool output trimming', toolTextLimitHint: 'At the threshold, shorten long tool results first, keeping the start, end and errors where possible. Summarize only if still needed.',
       advanced: 'Advanced · Local tokenizers', off: 'Off', tokens: 'tokens', current: 'Current',
       tokenizerDir: 'Local tokenizer directory', tokenizerDirHint: 'Path on the DSH host. Leave blank for bundled tokenizers.',
@@ -315,7 +317,7 @@ window.__ModuleLoader__.load({
       const hint = selected === 'current' ? 'follow' : selected.includes('/') ? 'fixedRoute' : 'autoRoute'
       const name = choices.get(selected)?.name || t('unavailableModel')
       const title = selected.includes('/') ? name + ' · ' + selected : name
-      const effort = levelName(levels[index])
+      const effort = selected === 'current' ? t('followEffort') : levelName(levels[index])
       const adjustable = !disabled && levels.length > 1
       const last = levels.length - 1
       const ratio = last > 0 ? index / last : 0
