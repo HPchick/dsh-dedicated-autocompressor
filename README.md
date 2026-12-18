@@ -177,7 +177,7 @@ Beta 1 按 token 数保留近期消息，条数不固定。第一轮压缩的目
 </details>
 
 <details>
-<summary>上下文圆环和 /ctx 是怎样计数的？</summary>
+<summary>上下文指示器和 /ctx 是怎样计数的？</summary>
 
 有可用分词器时，插件会为 DSH 原生上下文圆环和明细提供读数。DeepSeek 专用模板还会估计工具调用、工具结果、实际保留的推理内容及附件开销。
 
