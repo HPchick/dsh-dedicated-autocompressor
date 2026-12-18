@@ -1,5 +1,7 @@
 # dsh-dedicated-autocompressor
 
+**本插件正在早期开发测试中，不要用于生产环境。**
+
 DeepSeek Harness 的上下文自动压缩插件。
 
 ## 功能
