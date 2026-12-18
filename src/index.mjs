@@ -4,10 +4,11 @@ import { chooseRange, checkRequest, measureStep, recordEstimate } from './measur
 import { activeCheckpoint, editCheckpoint, latestCheckpoint, pruneTools, recallText, replaceCheckpoint } from './history.mjs'
 import { registerSettings } from './settings.mjs'
 import { summaryStream } from './summary.mjs'
+import { installContextDisplay } from './context-display.mjs'
 export { Config } from './settings.mjs'
 
 export const name = 'dsh-dedicated-autocompressor'
-export const inject = ['llm', 'tokenMeter', 'compaction', 'commands']
+export const inject = ['llm', 'tokenMeter', 'compaction', 'commands', 'sessionProjections']
 const overflow = 'CONTEXT_WINDOW_EXCEEDED'
 
 function routeKey({ provider, model }) {
@@ -24,7 +25,7 @@ function plan(info, full, undo, config, requested) {
     const spare = (contextWindow ?? target.window) - (output ?? 0) - target.reserve
     return { ...target, threshold: Math.max(1, Math.min(target.threshold, spare)) }
   }
-  return { ...target, output }
+  return { ...target, output, contextWindow }
 }
 
 function describe(route, stats, budget, full) {
@@ -36,16 +37,20 @@ function describe(route, stats, budget, full) {
   const previous = stats.previous ? '上次输入实测 ' + stats.previous.actual + ' · 本地预估 ' + stats.previous.estimate +
     (stats.overhead ? ' · 本次额外预留 ' + stats.overhead : '') + '\n' : ''
   const details = full ? '汉字 ' + stats.chinese + ' · 英文 ' + stats.english +
-    ' · 其他及格式 ' + stats.other + '\n其中工具定义 ' + stats.tools + breakdown + '\n' + previous +
+    ' · 其他及格式 ' + stats.other + '\n系统 ' + stats.system +
+    ' · 消息 ' + (stats.total - stats.system - stats.tools) + ' · 工具定义 ' + stats.tools + breakdown + '\n' + previous +
     '按当前输入可用输出约 ' + Math.min(available, budget.output ?? available) +
     ' · 安全余量 ' + budget.reserve + '\n' : ''
   return header + '\n预计输入 ' + stats.total + ' · 压缩阈值 ' + budget.threshold +
-    (full ? ' · 窗口上限 ' + budget.window : '') + '\n' + details +
+    (full ? ' · 窗口上限 ' + budget.window : '') +
+    (full && budget.contextWindow && budget.contextWindow !== budget.window ? ' · 模型窗口 ' + budget.contextWindow : '') +
+    '\n' + details +
     (full ? '可使用 /ctx undo 在下一次请求临时展开最近摘要。' : '使用 DSH 计量器。')
 }
 
 export function apply(ctx, config = {}) {
   const settings = registerSettings(ctx, config)
+  installContextDisplay(ctx, settings)
   const states = new WeakMap()
   const running = new Map()
   function stateOf(agent) {

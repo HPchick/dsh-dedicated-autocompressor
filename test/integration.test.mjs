@@ -54,7 +54,14 @@ async function start(t, model, config = {}, options = {}) {
   }
   const adapter = new Fake()
   ctx.llm.registerAdapter(['local', 'gateway'], adapter)
-  await ctx.plugin(plugin, config)
+  // DSH's existing control stream subscribes before third-party plugins load.
+  const live = {}
+  const frames = []
+  if (options.observe) ctx.sessionProjections.onEventChanged((session, changes, seq) => {
+    frames.push({ seq, changes })
+    for (const { key, val } of changes) live[key] = val
+  })
+  const fiber = await ctx.plugin(plugin, config)
   const handle = await ctx.agents.create({ sessionId: SessionId('offline'), agentOptions: { provider: 'local', model } })
   t.after(() => handle.dispose())
   const agent = handle.agent
@@ -66,11 +73,79 @@ async function start(t, model, config = {}, options = {}) {
     if (errors.length && !expectFailure) throw errors[0]
   }
   const command = async line => (await ctx.commands.execute(agent, line, [], new AbortController().signal))?.result
-  return { ctx, agent, calls, send, command, adapter, errors }
+  const snapshot = keys => ctx.sessionProjections.getProjections(agent.session, keys).values
+  return { ctx, agent, calls, send, command, adapter, errors, live, snapshot, frames, fiber }
 }
 
 const run = (title, fn) => test(title, { skip: !available && 'Set DSH_ROOT to run DSH integration tests' }, fn)
 const thinking = { efforts: ['off', 'low', 'high', 'max'].map(id => ({ id, name: id })), defaultEffort: 'low' }
+function assertReading(live, snapshot, text, window) {
+  const measured = Number(text.match(/预计输入 (\d+)/)[1])
+  const { contextPressure, contextBreakdown } = snapshot()
+  assert.equal(contextPressure.projectedTokens, measured)
+  assert.equal(contextPressure.contextWindow, window)
+  assert.deepEqual(live.contextPressure, contextPressure)
+  assert.deepEqual(live.contextBreakdown, contextBreakdown)
+  const { systemTokens, toolsTokens, messageTokens } = contextBreakdown
+  assert.equal(systemTokens + toolsTokens + messageTokens, measured)
+  assert.match(text, new RegExp('系统 ' + systemTokens + ' · 消息 ' + messageTokens + ' · 工具定义 ' + toolsTokens))
+  return measured
+}
+
+run('the DSH live meter and reconnect baseline use /ctx, preserving actual usage and native state', async t => {
+  const { ctx, command, send, live, agent, snapshot, fiber } = await start(t, 'deepseek-v4-pro', {}, {
+    window: 1048576, observe: true,
+    usage: { inputTokens: 2000, outputTokens: 11, cacheReadTokens: 200, cacheWriteTokens: 2, totalTokens: 2213 },
+  })
+  await send('请作答\n'.repeat(100))
+  const { text } = await command('/ctx')
+  assert.match(text, /压缩阈值 258000 · 窗口上限 384000 · 模型窗口 1048576/)
+  assert.ok(assertReading(live, snapshot, text, 384000) > 2202)
+  assert.equal(live.contextPressure.pressureTokens, 2202)
+  assert.deepEqual(ctx.tokenMeter.contextPressure(agent.session), { pressureTokens: 2202, contextWindow: 1048576 })
+  assert.deepEqual(snapshot(['contextBreakdown']), { contextBreakdown: live.contextBreakdown })
+  const usage = snapshot(['tokenUsage'])
+  assert.deepEqual(usage.tokenUsage, live.tokenUsage)
+  await fiber.dispose()
+  assert.equal(snapshot().contextPressure.contextWindow, 1048576)
+  assert.deepEqual(snapshot(['tokenUsage']), usage)
+})
+
+run('without usage, edits, compaction and model switches update the native meter', async t => {
+  const { ctx, agent, send, command, live, snapshot } = await start(t, 'deepseek-flash', { threshold: 1400 }, { observe: true })
+  const verify = async () => assertReading(live, snapshot, (await command('/ctx')).text, 8192)
+  await send('上下文 工具\n'.repeat(290))
+  const initial = await verify()
+  await send('继续' + '上下文 工具\n'.repeat(200))
+  assert.ok(await verify() < initial)
+  async function edit(text) {
+    const seq = latestCheckpoint(agent.session).seq
+    assert.equal((await command('/ctx ' + JSON.stringify({ action: 'edit', seq, text }))).kind, 'success')
+    return verify()
+  }
+  assert.notEqual(await edit('a'.repeat(32)), await edit('龘'.repeat(32)))
+  assert.equal((await command('/ctx undo')).kind, 'success')
+  await send('回顾')
+  await verify()
+  const data = agent.session.readonlyView()
+  const seq = data.seq
+  const keys = ['contextPressure', 'contextBreakdown']
+  assert.deepEqual(ctx.sessionProjections.getProjections(data, keys).values, snapshot(keys))
+  assert.equal(data.seq, seq)
+  agent.model.select({ provider: 'local', model: 'no-tokenizer' })
+  assert.equal(live.contextPressure.projectedTokens, undefined)
+  assert.deepEqual(live.contextPressure, snapshot().contextPressure)
+  assert.deepEqual(live.contextBreakdown, snapshot().contextBreakdown)
+})
+
+run('other offline tokenizers use the model window, with no refresh for an unrelated command', async t => {
+  const { send, command, live, snapshot, frames } = await start(t, 'gpt-4o', {}, { window: 32768, observe: true })
+  await send('中文 English 123\n'.repeat(400))
+  const previous = frames.length
+  const { text } = await command('/ctx')
+  assertReading(live, snapshot, text, 32768)
+  assert.ok(frames.slice(previous).every(f => f.changes.every(c => !c.key.startsWith('context'))))
+})
 run('/ctx compares the matching DeepSeek request with the settled DSH receipt', async t => {
   const { command, send } = await start(t, 'deepseek-flash', {}, {
     usage: { inputTokens: 40, outputTokens: 11, cacheReadTokens: 200, cacheWriteTokens: 2, totalTokens: 253 },
@@ -187,7 +262,9 @@ run('a 256k provider output default does not move the 258k trigger down to 124k'
 })
 for (const total of [257999, 258000]) {
   run('DeepSeek V4 Pro automatic compression boundary at ' + total + ' input tokens', async t => {
-    const { send, calls } = await start(t, 'deepseek-v4-pro', {}, { window: 1000000 })
+    const { send, calls, live, snapshot, command } = await start(t, 'deepseek-v4-pro', {}, {
+      window: 1000000, observe: true,
+    })
     // Account for the system prompt supplied by the installed DSH build,
     // 201 user tokens, the "OK" reply and 8 control tokens across both turns.
     await send('上下文\n'.repeat(100) + '你好')
@@ -196,5 +273,6 @@ for (const total of [257999, 258000]) {
     const n = total - 210 - resolveTokenizer('local', 'deepseek-v4-pro').count(prefix)
     await send('上下文\n'.repeat(Math.floor(n / 2)) + (n % 2 ? '你好' : ''))
     assert.equal(calls.filter(call => call.purpose === 'compaction').length, total === 258000 ? 1 : 0)
+    assertReading(live, snapshot, (await command('/ctx')).text, 384000)
   })
 }

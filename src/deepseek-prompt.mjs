@@ -218,7 +218,7 @@ export function countDeepSeek(tokenizer, messages, tools, meter, options) {
     (group.role === 'user' && (!flash || group.items.some(item => item.message.role !== 'tool'))) ||
     (i > 0 && group.role === 'system'))
   const withTools = groups.some(g => g.tools?.length)
-  const stats = { ...fixed(1), tools: 0, calls: 0, results: 0, reasoning: 0, media: 0 } // BOS
+  const stats = { ...fixed(1), system: 1, tools: 0, calls: 0, results: 0, reasoning: 0, media: 0 } // BOS
   let cache = caches.get(tokenizer)
   if (!cache) caches.set(tokenizer, cache = new WeakMap())
   let order = new Map()
@@ -229,6 +229,7 @@ export function countDeepSeek(tokenizer, messages, tools, meter, options) {
     if (role === 'system') {
       const marker = flash && (i > 0 || thinking || group.texts.length || group.tools.length)
       part = systemCost(tokenizer, group, i === 0 && prefix, marker)
+      stats.system += part.total - (part.tools ?? 0)
     } else {
       const keep = thinking && (withTools || i > lastTurn)
       const message = items[0].message

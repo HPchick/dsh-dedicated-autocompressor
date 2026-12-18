@@ -98,8 +98,12 @@ function measureMessage(tokenizer, message, meter) {
 
 export function countRequest(tokenizer, messages, tools, meter, options = {}) {
   if (tokenizer.template) return countDeepSeek(tokenizer, messages, tools, meter, options)
-  const stats = empty()
-  for (const message of messages) add(stats, measureMessage(tokenizer, message, meter))
+  const stats = { ...empty(), system: 0 }
+  for (const message of messages) {
+    const part = measureMessage(tokenizer, message, meter)
+    add(stats, part)
+    if (message.role === 'system') stats.system += part.total
+  }
   const schema = tools?.length ? tokenizer.breakdown(JSON.stringify(tools)) : empty()
   add(stats, schema)
   return { ...stats, tools: schema.total }
@@ -142,6 +146,7 @@ export function measureStep(ctx, session, selection, pending, tokenizer) {
       ? Math.max(0, node.tokens - part.total) : 0
     stats.total += extra
     stats.other += extra
+    if (message.role === 'system') stats.system += part.total + extra
     return { seq: node.seq, tokens: part.total + extra }
   })
   // A previous, route-matched receipt can reveal overhead absent from the
