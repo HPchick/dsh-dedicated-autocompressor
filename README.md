@@ -10,14 +10,23 @@ DeepSeek Harness 的上下文自动压缩插件。
 - 在对话中展开、编辑摘要。点击「删除」会临时提高上限并重读原文，下一次请求结束后恢复摘要。
 - 支持离线分词的模型会用插件计数更新原生上下文圆环和明细，窗口上限为 384k 或模型实际窗口中较小的一个。
 - 这些模型还支持中英文 token 统计、工具输出裁剪和临时召回原文。
-- 压缩后，模型可通过 `recall_context` 在当前会话检索扩展摘要和历史原文，长片段可分段续读。召回结果会保留到下次压缩。
+- 标准模式下，模型可通过 `recall_context` 在当前会话检索扩展摘要和历史原文，长片段可分段续读。召回结果会保留到下次压缩。DSH 自带的聊天模式只开放网页工具，仍可手动查看历史摘要。
 - 点击会话右上角的「历史摘要」即可搜索、编辑或移除条目。每个会话最多保留 12 条，连续 6 次压缩未使用的条目会过期。
 - DeepSeek Flash 和 V4 Pro 按各自的消息格式计数，分列工具定义、调用、结果和保留的推理内容。
 - `/ctx` 查看用量，`/ctx undo` 临时召回，`/ctx cancel` 取消召回。
 
 ## 安装
 
-如果装过旧名 `dsh-auto-compressor`，请先卸载旧版，避免重复加载。
+Beta 1 适用于 DSH `0.3.0-rc.4` 至 `0.3.x`。如果装过旧名 `dsh-auto-compressor`，请先卸载旧版，避免重复加载。
+
+在本仓库根目录安装 Beta 1。
+
+```sh
+npm pack
+dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.1.tgz
+```
+
+也可以安装 npm 上的已发布版。
 
 ```sh
 dsh plugin --profile web add dsh-dedicated-autocompressor

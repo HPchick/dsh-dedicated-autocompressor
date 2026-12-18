@@ -13,12 +13,18 @@ const root = process.env.DSH_ROOT ?? resolve(process.env.APPDATA ?? '.', 'npm/no
 test('plugin discovery and npm metadata agree with the DSH bundle', () => {
   const plugin = market.plugins.find(item => item.name === pkg.name)
   assert.equal(pluginName, pkg.name)
-  assert.equal(read('package-lock.json').packages[''].name, pkg.name)
+  const lock = read('package-lock.json')
+  assert.equal(lock.packages[''].name, pkg.name)
+  assert.equal(lock.version, pkg.version)
+  assert.equal(lock.packages[''].version, pkg.version)
+  assert.deepEqual(lock.packages[''].engines, pkg.engines)
   const patch = readFileSync(new URL('../' + pkg.dsh.bundle.patch, import.meta.url), 'utf8')
   assert.ok(patch.includes('id: ' + pkg.name + '\n'))
   assert.ok(patch.includes('name: ' + pkg.name + '\n'))
-  assert.equal(plugin.versions[0].version, pkg.version)
-  assert.equal(plugin.versions[0].engines.dsh, pkg.engines.dsh)
+  // The index lists installable releases. A prerelease in Git may precede npm.
+  const published = plugin.versions.find(v => v.version === pkg.version)
+  if (published) assert.equal(published.engines.dsh, pkg.engines.dsh)
+  else assert.match(pkg.version, /-(alpha|beta|rc)\.\d+/)
   assert.deepEqual(plugin.metadata.keywords, pkg.keywords)
   assert.equal(plugin.icon, pkg.icon)
   for (const lang of ['zh', 'en']) {
@@ -36,8 +42,10 @@ test('DSH can resolve the published index to a pinned installation', { skip: !ex
   const { parseMarketIndex, marketInstallTarget } = host('@deepseek-ai/dsh-plugin-market-index')
   const index = parseMarketIndex(market, 'https://raw.githubusercontent.com/HPchick/dsh-dedicated-autocompressor/main/dsh-index.json')
   const [plugin] = index.plugins
-  const [version] = plugin.versions
-  const { spec } = marketInstallTarget(plugin.name, version)
-  if (version.source.type === 'npm') assert.equal(spec, pkg.name + '@' + pkg.version)
-  else assert.equal(spec, pkg.repository.url + '#' + version.source.commit)
+  assert.ok(plugin.versions.length)
+  for (const version of plugin.versions) {
+    const { spec } = marketInstallTarget(plugin.name, version)
+    if (version.source.type === 'npm') assert.equal(spec, pkg.name + '@' + version.version)
+    else assert.equal(spec, pkg.repository.url + '#' + version.source.commit)
+  }
 })

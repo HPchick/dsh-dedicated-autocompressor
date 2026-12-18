@@ -193,8 +193,8 @@ export async function apply(ctx, config = {}) {
     return decision
   }, { prepend: true })
 
-  // rc.2 has no newer per-request control hook. Undo a previous clamp before
-  // carrying a header to another route. Never raise a caller's explicit cap.
+  // Undo the previous clamp before carrying a header to another route.
+  // Never raise a caller's explicit cap.
   ctx.on('agent/request', async ({ agent }, next) => {
     const request = await next()
     const state = stateOf(agent)

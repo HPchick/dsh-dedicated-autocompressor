@@ -66,7 +66,7 @@ function makeReader(ctx, settings) {
   }
 }
 
-// DSH rc.2's ContextMeter subscribes directly to two fixed keys. Duplicate
+// DSH's ContextMeter subscribes directly to two fixed keys. Duplicate
 // projection registrations share the original view. Adapt only the outgoing
 // snapshot and event frames, never the stored fold, usage or tokenMeter.
 export function installContextDisplay(ctx, settings) {

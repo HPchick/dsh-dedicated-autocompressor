@@ -71,7 +71,7 @@ async function* splitSummary(chunks, pending) {
 export async function* summaryStream(ctx, request, next, settings, pending) {
   const target = await resolveSummary(ctx, request, settings)
   if (target) {
-    // rc.2's one-shot summarizer dispatches an unprepared, mutable envelope
+    // DSH's one-shot summarizer dispatches an unprepared, mutable envelope
     // and reads this same route for compaction/summary after streaming. Set
     // it once before dispatch. Never modify an agent's normal request.
     request.provider = target.provider
