@@ -3,7 +3,7 @@
   "title": { "en": "HPchick DSH Plugins", "zh": "HPchick 的 DSH 插件" },
   "plugins": [
     {
-      "name": "dsh-auto-compressor",
+      "name": "dsh-dedicated-autocompressor",
       "title": { "en": "Auto Compressor", "zh": "上下文自动压缩" },
       "description": {
         "en": "Improves DSH’s existing context compression process to help models stay focused and avoid drifting from the original goal.",
@@ -17,23 +17,9 @@
       "versions": [
         {
           "version": "0.1.0-alpha.8",
-          "publishTimestamp": 1797507296,
+          "publishTimestamp": 1797556537,
           "engines": { "dsh": ">=0.3.0-rc.2 <0.4.0-0" },
-          "source": {
-            "type": "git",
-            "url": "https://github.com/HPchick/dsh-dedicated-autocompressor",
-            "commit": "ed9970235d8d8ccf15df7d125598ff46adcd9654"
-          }
-        },
-        {
-          "version": "0.1.0-alpha.7",
-          "publishTimestamp": 1797503976,
-          "engines": { "dsh": ">=0.3.0-rc.2 <0.4.0-0" },
-          "source": {
-            "type": "git",
-            "url": "https://github.com/HPchick/dsh-dedicated-autocompressor",
-            "commit": "212de05cb5a0f1701da619c06803feeeff01e499"
-          }
+          "source": { "type": "npm" }
         }
       ]
     }

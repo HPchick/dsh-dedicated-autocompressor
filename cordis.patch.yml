@@ -5,8 +5,8 @@
   config:
     auto: false
 - insert:
-    - id: dsh-auto-compressor
-      name: dsh-auto-compressor
+    - id: dsh-dedicated-autocompressor
+      name: dsh-dedicated-autocompressor
       config:
         threshold: 258000
         undoThreshold: 370000

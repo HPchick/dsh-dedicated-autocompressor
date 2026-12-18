@@ -6,7 +6,7 @@ import { registerSettings } from './settings.mjs'
 import { summaryStream } from './summary.mjs'
 export { Config } from './settings.mjs'
 
-export const name = 'dsh-auto-compressor'
+export const name = 'dsh-dedicated-autocompressor'
 export const inject = ['llm', 'tokenMeter', 'compaction', 'commands']
 const overflow = 'CONTEXT_WINDOW_EXCEEDED'
 

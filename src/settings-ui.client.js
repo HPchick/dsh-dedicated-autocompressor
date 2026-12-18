@@ -1,12 +1,12 @@
 // DSH serves this file directly as a browser module through its ./client export.
 window.__ModuleLoader__.load({
-  id: 'dsh-auto-compressor',
+  id: 'dsh-dedicated-autocompressor',
   factory(require) {
     const { createElement: h, useEffect, useRef, useState } = require('react')
     const { SettingsFormModel, SettingsForm, SettingsValueField, settingsTextField, SegmentedControl,
       DisclosureRow, IconApiOutlineRegular } =
       require('@deepseek-ai/dsh-client-ui-primitives/client')
-    const id = 'dsh-auto-compressor'
+    const id = 'dsh-dedicated-autocompressor'
     const locale = 'settings.autoCompressor'
     const zh = {
       title: '上下文自动压缩', description: '设置压缩阈值、工具输出上限和本地分词器。',

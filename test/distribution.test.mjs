@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import test from 'node:test'
+import { name as pluginName } from '../src/index.mjs'
 
 const read = path => JSON.parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
 const pkg = read('package.json')
@@ -11,6 +12,11 @@ const root = process.env.DSH_ROOT ?? resolve(process.env.APPDATA ?? '.', 'npm/no
 
 test('plugin discovery and npm metadata agree with the DSH bundle', () => {
   const plugin = market.plugins.find(item => item.name === pkg.name)
+  assert.equal(pluginName, pkg.name)
+  assert.equal(read('package-lock.json').packages[''].name, pkg.name)
+  const patch = readFileSync(new URL('../' + pkg.dsh.bundle.patch, import.meta.url), 'utf8')
+  assert.ok(patch.includes('id: ' + pkg.name + '\n'))
+  assert.ok(patch.includes('name: ' + pkg.name + '\n'))
   assert.equal(plugin.versions[0].version, pkg.version)
   assert.equal(plugin.versions[0].engines.dsh, pkg.engines.dsh)
   assert.deepEqual(plugin.metadata.keywords, pkg.keywords)

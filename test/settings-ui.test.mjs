@@ -54,7 +54,7 @@ test('native settings card stages edits and saves one revision-fenced patch', { 
   const primitives = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'))
   let registration, entry, render, labels
   const writes = []
-  const id = 'dsh-auto-compressor'
+  const id = 'dsh-dedicated-autocompressor'
   const scope = {
     subscribe: () => () => {},
     getSnapshot: () => ({ revision: 6, status: 'ready', writable: true, value: { threshold: 258000 }, user: { threshold: 258000 } }),
