@@ -1,16 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import { trimToolText } from './policy.mjs'
+import { recallName } from './recall.mjs'
 
 // DSH records a replacement as an additional event. The full original event
 // remains available, and the model sees only the replacement.
 export function pruneTools(ctx, session, tokenizer, limit) {
   if (!Number.isSafeInteger(limit) || limit < 1) return 0
   let changed = 0
+  const recallIds = new Set()
   for (const seq of [...session.surface.nodes]) {
     const event = session.eventAt(seq)
+    if (event.type === 'assistant/message') {
+      for (const b of event.data.message.content) {
+        if (b.type === 'tool-call' && b.name === recallName) recallIds.add(b.id)
+      }
+    }
     if (event.type !== 'tool/result' || event.surfaceOp?.op === 'replace') continue
     const original = session.deriveEventMessage(event)
-    if (!original) continue
+    if (!original || recallIds.has(original.toolCallId)) continue
     const content = original.content.map(block => {
       if (block.type !== 'text') return block
       const text = trimToolText(block.text, limit, tokenizer.count)

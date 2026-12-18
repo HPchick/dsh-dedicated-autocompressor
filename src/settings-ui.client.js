@@ -9,6 +9,10 @@ window.__ModuleLoader__.load({
     const id = 'dsh-dedicated-autocompressor'
     const locale = 'settings.autoCompressor'
     const zh = {
+      history: '历史摘要', historyHint: '仅限当前窗口。模型可按需查找扩展摘要与原文。连续 6 次压缩未使用的条目会过期。',
+      historyEmpty: '压缩完成后，扩展摘要会出现在这里。', findNotes: '搜索标题或内容', noMatch: '没有匹配的摘要',
+      noteTitle: '摘要标题', noteText: '扩展摘要', closeHistory: '关闭历史摘要', editNote: '编辑扩展摘要',
+      forget: '移除条目', forgetHint: '移除后，模型不能再通过该条目召回原文。原始会话和主摘要会保留。', confirmForget: '确认移除',
       title: '上下文自动压缩', description: '设置压缩阈值、工具输出上限和本地分词器。',
       summary: '压缩摘要', edit: '编辑摘要', remove: '删除', discard: '取消',
       removing: '删除后，下次请求会临时重读原文并放宽压缩上限，随后恢复摘要。',
@@ -38,6 +42,10 @@ window.__ModuleLoader__.load({
       save: '保存', saving: '正在保存…',
     }
     const en = {
+      history: 'Summary history', historyHint: 'Only this conversation. The model can look up notes and sources. Unused entries expire after six compressions.',
+      historyEmpty: 'Extended notes will appear here after compression.', findNotes: 'Search titles or notes', noMatch: 'No matching entries',
+      noteTitle: 'Title', noteText: 'Extended notes', closeHistory: 'Close summary history', editNote: 'Edit notes',
+      forget: 'Remove entry', forgetHint: 'The model will lose this lookup entry. The transcript and primary summary will remain.', confirmForget: 'Confirm removal',
       title: 'Automatic context compression', description: 'Configure compression, tool output limits and local tokenizers.',
       summary: 'Context summary', edit: 'Edit summary', remove: 'Delete', discard: 'Cancel',
       removing: 'Delete rereads the original with a higher limit for one request, then restores the summary.',
@@ -488,19 +496,111 @@ window.__ModuleLoader__.load({
           ])))
     }
 
+    function HistoryButton({ sessionId, useProjection, changeSummary, t }) {
+      const rows = useProjection('dacRecall') ?? []
+      const [opened, setOpened] = useState(null)
+      const modal = useRef(null)
+      const open = opened === sessionId
+      useEffect(() => {
+        if (open) modal.current?.showModal()
+      }, [open])
+      return h('div', { style: { display: 'flex' } },
+        h('button', { type: 'button', title: t('history'), 'aria-label': t('history'), 'aria-haspopup': 'dialog',
+          onClick: () => setOpened(sessionId), style: { display: 'grid', placeItems: 'center', width: 30, height: 30,
+            border: 0, background: 'transparent', cursor: 'pointer', color: 'var(--dsw-alias-label-secondary)' } },
+          h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+            h('path', { d: 'M3 4v5h5 M3.6 9A9 9 0 1 1 4 16 M12 7v5l3.5 2' }))),
+        open && h('dialog', { ref: modal, key: sessionId, 'aria-label': t('history'), className: 'dac-history',
+          onClose: () => setOpened(null), onClick: e => { if (e.target === e.currentTarget) modal.current.close() } },
+          h(HistoryPanel, { rows, t, changeSummary, close: () => modal.current.close() })))
+    }
+
+    function HistoryPanel({ rows, t, changeSummary, close }) {
+      const [filter, setFilter] = useState('')
+      const [draft, setDraft] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const shown = rows.filter(r => draft ? draft.seq === r.seq :
+        (r.title + '\n' + r.note).toLowerCase().includes(filter.trim().toLowerCase()))
+      async function submit() {
+        if (busy) return
+        setBusy(true)
+        setError('')
+        try {
+          const reply = await changeSummary({ action: draft.action, entry: draft.seq, version: draft.version,
+            ...(draft.action === 'note' && { title: draft.title.trim(), text: draft.note.trim() }) })
+          if (reply?.kind !== 'success') throw Error(reply?.text || t('failedAction'))
+          setDraft(null)
+          setFilter('')
+        } catch (e) { setError(e.message || t('failedAction')) }
+        finally { setBusy(false) }
+      }
+      const button = (label, onClick, className = '') => h('button', {
+        type: 'button', onClick, disabled: busy, className }, t(label))
+      const edit = (item, action) => { setError(''); setDraft({ ...item, action }) }
+      const field = (type, prop, label, maxLength) => h(type, { 'aria-label': t(label), placeholder: t(label),
+        maxLength, value: draft[prop], disabled: busy, onChange: e => setDraft({ ...draft, [prop]: e.target.value }) })
+      return h('div', { className: 'dac-history-body' },
+        h('style', null, historyStyle),
+        h('header', null, h('strong', null, t('history') + ' · ' + rows.length),
+          h('button', { type: 'button', onClick: close, 'aria-label': t('closeHistory') }, '×')),
+        h('p', null, t('historyHint')),
+        !draft && rows.length > 0 && h('input', { type: 'search', placeholder: t('findNotes'), 'aria-label': t('findNotes'),
+          value: filter, onChange: e => setFilter(e.target.value) }),
+        h('section', null, !shown.length && h('p', null, t(rows.length ? 'noMatch' : 'historyEmpty')),
+          shown.map(item => h('article', { key: item.seq },
+            draft?.action === 'note' ? h('div', null, field('input', 'title', 'noteTitle', 80),
+              field('textarea', 'note', 'noteText', 3000)) : h('div', null, h('b', null, item.title),
+              item.note && h('div', { className: 'dac-note' }, item.note)),
+            draft?.action === 'forget' && h('p', null, t('forgetHint')),
+            !draft && h('footer', null, button('editNote', () => edit(item, 'note')),
+              button('forget', () => edit(item, 'forget'), 'dac-danger'))))),
+        error && h('p', { role: 'alert' }, error),
+        draft && h('footer', null, button('discard', () => { setError(''); setDraft(null) }),
+          draft.action === 'note' ? button('save', submit, 'dac-save') : button('confirmForget', submit, 'dac-danger')))
+    }
+
+    const historyStyle = `
+      dialog.dac-history{padding:0;margin:auto;width:min(560px,92vw);max-height:86vh;border:1px solid var(--dsw-alias-border-l2,#ddd);
+        color:var(--dsw-alias-label-primary,#222);background:var(--dsw-alias-bg-layer-1,#fff);
+        border-radius:20px;box-shadow:0 18px 70px #0002;white-space:normal;text-align:left}
+      .dac-history::backdrop{background:#10142044}
+      .dac-history-body{display:flex;flex-direction:column;max-height:82vh;box-sizing:border-box;padding:20px;gap:12px;font-size:14px;line-height:1.6}
+      .dac-history header,.dac-history footer{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:16px}
+      .dac-history footer{justify-content:flex-end;margin-top:12px}
+      .dac-history p{margin:0;color:var(--dsw-alias-label-secondary,#777);font-size:13px}
+      .dac-history section{overflow:auto;min-height:0;overscroll-behavior:contain}
+      .dac-history article{padding:14px 2px;overflow-wrap:anywhere;border-bottom:1px solid var(--dsw-alias-border-l2,#ddd)}
+      .dac-history article:last-child{border:0}
+      .dac-history .dac-note{margin-top:6px;white-space:pre-wrap;user-select:text}
+      .dac-history input,.dac-history textarea{box-sizing:border-box;border-radius:10px;border:1px solid var(--dsw-alias-border-l2,#ddd);
+        width:100%;background:transparent;color:inherit;padding:9px 12px;font:inherit}
+      .dac-history textarea{margin-top:10px;resize:vertical;height:28vh}
+      .dac-history button{border:0;border-radius:9px;padding:6px 12px;font:inherit;font-size:13px;color:inherit;
+        cursor:pointer;background:var(--dsw-alias-interactive-bg-hover,#eee)}
+      .dac-history header button{font-size:19px;line-height:1.1;background:transparent}
+      .dac-history .dac-danger{background:#d43f18;color:white}
+      .dac-history .dac-save{background:#3267d9;color:white}
+      .dac-history button:hover{filter:brightness(.94)} .dac-history button:disabled{opacity:.55}
+    `
+
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(locale, { zh, en }), id + ': translations')
       const t = ctx.locale.bind(locale)
       ctx.uiConversation.events.register(summaryDefinition)
-      ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
-        name: 'conversation.chat.node', key: summaryKind, locale,
-        inject: sessionId => ({
+      const actions = sessionId => ({
           async changeSummary(request) {
             const reply = await ctx.remote.commands.execute(sessionId, '/ctx ' + JSON.stringify(request), [])
             if (!reply.ok) throw new Error(reply.error.message)
             return reply.value?.result
           },
-        }),
+        })
+      ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+        name: 'conversation.session.header.utilities', id: id + '-history', order: -6, locale, inject: actions,
+      }, HistoryButton))
+      ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+        name: 'conversation.chat.node', key: summaryKind, locale, inject: actions,
       }, SummaryRow))
       for (const key of ['compaction', 'manual-compaction']) {
         ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({

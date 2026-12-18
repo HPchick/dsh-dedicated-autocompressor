@@ -44,6 +44,33 @@ test('chat summaries keep their location across edits, recall and history replay
   }
 })
 
+test('the history button uses the current session for reads and edits', async () => {
+  let registration, entry, component, request, labels
+  vm.runInNewContext(readFileSync(new URL('../src/settings-ui.client.js', import.meta.url), 'utf8'), {
+    window: { __ModuleLoader__: { load: item => { registration = item } } },
+  })
+  const mod = registration.factory(() => ({
+    settingsTextField: field => ({ field }), SettingsFormModel: class { bind() {} },
+    useRef: () => ({ current: null }), useState: initial => [initial, () => {}], useEffect: () => {},
+    createElement: (type, props, ...children) => ({ type, props, children }),
+  }))
+  mod.apply({
+    effect: cb => cb(), locale: { register: (_, data) => { labels = data.zh }, bind: () => key => labels[key] },
+    configForms: { get() {}, whileServed() {} }, uiConversation: { events: { register() {} } },
+    remote: { commands: { execute: async (...args) => { request = args; return { ok: true, value: {} } } } },
+    slots: { inject: (name, mount) => { if (name === 'conversation.session.header.utilities') mount() },
+      register: (item, render) => { entry = item; component = render } },
+  })
+  assert.equal(entry.name, 'conversation.session.header.utilities')
+  const face = entry.inject('one-window')
+  let key
+  component({ ...face, sessionId: 'one-window', useProjection: k => { key = k; return [] }, t: k => labels[k] })
+  assert.equal(key, 'dacRecall')
+  await face.changeSummary({ action: 'note', entry: 12, version: 'one', title: '颜色', text: '蓝' })
+  assert.equal(request[0], 'one-window')
+  assert.equal(JSON.parse(request[1].slice(5)).action, 'note')
+})
+
 // Exercise DSH's shipped form model, replacing only its in-browser snapshot store.
 test('native settings card stages edits and saves one revision-fenced patch', { skip: !existsSync(formPath) }, async () => {
   const source = readFileSync(formPath, 'utf8').replace(/^import .*createSnapshotStore.*$/m,

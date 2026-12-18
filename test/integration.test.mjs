@@ -3,10 +3,12 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import * as plugin from '../src/index.mjs'
 import { latestCheckpoint } from '../src/history.mjs'
 import { resolveTokenizer } from '../src/tokenizers.mjs'
+import { countRequest } from '../src/measure.mjs'
 
 const root = process.env.DSH_ROOT ?? resolve(process.env.APPDATA ?? '.', 'npm/node_modules/@deepseek-ai/dsh')
 const available = existsSync(resolve(root, 'package.json'))
@@ -20,6 +22,14 @@ async function start(t, model, config = {}, options = {}) {
   const { LlmAdapter, createUserMessage } = await load('dsh-llm')
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
+  if (options.storage) {
+    const root = mkdtempSync(resolve(tmpdir(), 'dac-recall-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    for (const key of ['dsh-storage', 'dsh-storage-json']) {
+      const mod = await load(key)
+      await ctx.plugin(mod.default ?? mod, { root })
+    }
+  }
   for (const key of [
     'session-data-persisted', 'session-store', 'session-projection', 'llm', 'system-prompt',
     'tools', 'tool-registry-native', 'agent', 'agent-loop', 'token-meter', 'commands',
@@ -44,7 +54,19 @@ async function start(t, model, config = {}, options = {}) {
         yield { type: 'finish', reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'simulated' } } }
         return
       }
-      const text = req.purpose === 'compaction' ? 'Checkpoint.' : 'OK'
+      if (!req.purpose && this.toolCalls?.length) {
+        const args = this.toolCalls.shift()
+        const block = { type: 'tool-call', id: 'recall-' + calls.length, name: 'recall_context', arguments: JSON.stringify(args) }
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'block-end', index: 0, block }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      const text = req.purpose === 'compaction' ? (options.summary ?? 'Checkpoint.') : 'OK'
+      if (options.reasoning && !req.purpose) {
+        yield { type: 'block-start', index: 1, blockType: 'reasoning' }
+        yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: options.reasoning } }
+      }
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text }
       yield { type: 'block-end', index: 0, block: block(text) }
@@ -79,6 +101,181 @@ async function start(t, model, config = {}, options = {}) {
 
 const run = (title, fn) => test(title, { skip: !available && 'Set DSH_ROOT to run DSH integration tests' }, fn)
 const thinking = { efforts: ['off', 'low', 'high', 'max'].map(id => ({ id, name: id })), defaultEffort: 'low' }
+const compact = (ctx, agent) => ctx.compaction.compactNow(agent, new AbortController().signal)
+run('plain summaries still have readable history and truncated notes stay out of the prompt', async t => {
+  const main = '请继续处理文档。' + '保留版式。'.repeat(24)
+  const options = { summary: main, window: 65536 }
+  const { ctx, agent, send, snapshot } = await start(t, 'deepseek-v4-pro', {}, options)
+  await send('原始资料。'.repeat(240))
+  await compact(ctx, agent)
+  assert.equal(snapshot().dacRecall[0].note, main)
+  options.summary = '主摘要\n<dsh-recall>备选方案\n这段内容没有结束标记'
+  await send('第二部分。'.repeat(240))
+  await compact(ctx, agent)
+  assert.equal(latestCheckpoint(agent.session).data.content[1].text, '主摘要')
+  assert.match(snapshot().dacRecall[0].note, /未完整/)
+})
+if (process.env.DAC_RECALL_SAMPLE) run('offline DSH replay of an opt-in Markdown export survives repeated automatic compression', async t => {
+  const { readExport } = await import('../scripts/check-recall.mjs')
+  const { messages } = await readExport(process.env.DAC_RECALL_SAMPLE)
+  const { send, calls, snapshot, adapter } = await start(t, 'deepseek-flash', {}, { window: 1048576 })
+  const tokenizer = resolveTokenizer('local', 'deepseek-flash')
+  // Reconstruct batches of quoted material. Never execute exported tool calls
+  // or report any of this fixture's text, including on assertion failures.
+  let batch = '', batches = 0
+  const marker = '离线回放的校验词是雾灯。'
+  async function flush() {
+    if (!batch) return
+    await send((batches ? '' : marker) + batch)
+    batches++
+    batch = ''
+  }
+  for (const { role, content } of messages) {
+    batch += '\n' + role + '\n' + content[0].text
+    if (batch.length > 18000) await flush()
+  }
+  await flush()
+  const compressions = calls.filter(req => req.purpose === 'compaction').length
+  assert.ok(compressions >= 2)
+  assert.ok(!JSON.stringify(calls.at(-1).messages).includes(marker))
+  adapter.toolCalls = [{ query: '离线回放的校验词' }]
+  await send('查询首批校验词')
+  const result = calls.at(-1).messages.findLast(m => m.role === 'tool')?.content[0].text
+  assert.ok(result?.includes(marker))
+  assert.ok(tokenizer.count(result) <= 4096)
+  t.diagnostic(JSON.stringify({ batches, compressions, retained: snapshot().dacRecall.length, recallTokens: tokenizer.count(result) }))
+})
+run('common hits show their distribution and can be narrowed by checkpoint and match offset', async t => {
+  const { ctx, agent, send, adapter, calls } = await start(t, 'deepseek-v4-pro', {}, { window: 65536 })
+  for (let i = 0; i < 2; i++) {
+    for (let j = 0; j < 7; j++) await send('相同格式' + i + j + '，' + '记录。'.repeat(44))
+    await compact(ctx, agent)
+  }
+  adapter.toolCalls = [{ query: '相同格式' }]
+  await send('查找')
+  const result = () => JSON.parse(calls.at(-1).messages.findLast(m => m.role === 'tool').content[0].text)
+  const hits = result()
+  assert.deepEqual(hits.groups.map(r => r.matches), [7, 7])
+  adapter.toolCalls = [{ query: '相同格式', entry: hits.groups[1].entry, offset: 6 }]
+  await send('早期记录')
+  assert.match(result().hits[0].text, /相同格式06/)
+})
+run('after six more compressions only used records stay alive and a recall is not indexed again', async t => {
+  const { ctx, agent, send, snapshot, adapter, calls } = await start(t, 'deepseek-v4-pro', {}, { window: 64000 })
+  async function cycle(i) {
+    await send('资料 ' + i + ' ' + '背景内容。'.repeat(200))
+    await compact(ctx, agent)
+  }
+  await cycle(1)
+  const first = snapshot().dacRecall[0].seq
+  await cycle(2)
+  const second = snapshot().dacRecall[0].seq
+  await cycle(3)
+  adapter.toolCalls = [{ query: '资料 1' }]
+  await send('取回记录')
+  assert.ok(calls.at(-1).messages.some(m => m.role === 'tool'))
+  await cycle(4)
+  assert.ok(agent.session.deriveMessages().every(m => m.role !== 'tool'))
+  for (let i = 5; i <= 8; i++) await cycle(i)
+  assert.ok(snapshot().dacRecall.some(row => row.seq === first))
+  assert.ok(!snapshot().dacRecall.some(row => row.seq === second))
+  await cycle(9)
+  adapter.toolCalls = [{ query: '资料 1' }]
+  await send('检查')
+  const result = calls.at(-1).messages.findLast(m => m.role === 'tool').content[0].text
+  assert.deepEqual(JSON.parse(result).hits, [])
+})
+run('restarting the plugin restores this window while a DSH fork cannot look up inherited sources', async t => {
+  const { ctx, agent, send, calls, fiber, snapshot, adapter } = await start(t, 'deepseek-flash', {}, {
+    storage: true, summary: '主摘要\n<dsh-recall>配色\n仅父窗口可读</dsh-recall>',
+  })
+  await send('私有样本'.repeat(200))
+  await compact(ctx, agent)
+  const original = snapshot().dacRecall
+  assert.equal(original[0].note, '仅父窗口可读')
+  await fiber.dispose()
+  await ctx.plugin(plugin, {})
+  assert.deepEqual(snapshot().dacRecall, original)
+  const data = await agent.session.readonlyView().fork('fork-test', { at: agent.session.seq - 1 })
+  const child = await ctx.agents.createFromData(data, { mode: 'create', agentOptions: { provider: 'local', model: 'deepseek-flash' } })
+  t.after(() => child.dispose())
+  assert.deepEqual(ctx.sessionProjections.getProjections(child.agent.session).values.dacRecall, [])
+  const { createUserMessage } = await load('dsh-llm')
+  adapter.toolCalls = [{ query: '私有样本' }, { entry: original[0].seq }]
+  child.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [block('检索')] }))
+  await child.agent.whenIdle()
+  const results = calls.at(-1).messages.filter(m => m.role === 'tool')
+  assert.equal(results.length, 2)
+  for (const r of results) assert.deepEqual(JSON.parse(r.content[0].text).hits, [])
+  adapter.toolCalls = [{ query: '仅父窗口' }]
+  await send('读取')
+  assert.match(calls.at(-1).messages.findLast(m => m.role === 'tool').content[0].text, /仅父窗口可读/)
+})
+run('the summary model separates editable notes from the active checkpoint and the next request', async t => {
+  const summary = '现在继续绘图。\n<dsh-recall>配色约定\n色号是 FFEEDD，备选薄荷绿。</dsh-recall>'
+  const { ctx, agent, send, adapter, calls, snapshot, command } = await start(t, 'deepseek-flash', {}, { summary, window: 64000 })
+  await send('原始设定。'.repeat(180))
+  await compact(ctx, agent)
+  assert.match(calls.at(-1).messages.at(-1).content.at(-1).text, /<dsh-recall>/)
+  assert.equal(latestCheckpoint(agent.session).data.content[1].text, '现在继续绘图。')
+  const [row] = snapshot().dacRecall
+  assert.equal(row.title, '配色约定')
+  assert.equal(row.note, '色号是 FFEEDD，备选薄荷绿。')
+  const edit = { action: 'note', entry: row.seq, version: row.version, title: row.title, text: '修订色号 223344' }
+  assert.equal((await command('/ctx ' + JSON.stringify(edit))).kind, 'success')
+  assert.equal((await command('/ctx ' + JSON.stringify(edit))).kind, 'error')
+  adapter.toolCalls = [{ query: '色号' }]
+  await send('继续画')
+  assert.doesNotMatch(JSON.stringify(calls.at(-2).messages), /色号/)
+  assert.match(calls.at(-1).messages.findLast(m => m.role === 'tool').content[0].text, /223344/)
+  const latest = snapshot().dacRecall[0]
+  const remove = { action: 'forget', entry: latest.seq, version: latest.version }
+  assert.equal((await command('/ctx ' + JSON.stringify(remove))).kind, 'success')
+  assert.deepEqual(snapshot().dacRecall, [])
+})
+run('a model can list only its own checkpoints and recall a source without exposing private reasoning', async t => {
+  const { ctx, agent, send, calls, adapter } = await start(t, 'deepseek-flash', {}, {
+    window: 65536, reasoning: '不可见推理片段',
+  })
+  await send('定稿颜色是琥珀金。' + '项目背景。'.repeat(165) + 'data:image/png;base64,' + 'A'.repeat(1600))
+  await ctx.compaction.compactNow(agent, new AbortController().signal)
+  adapter.toolCalls = [{}, { query: '琥珀金' }, { query: '不可见推理片段' }]
+  await send('之前定的颜色是什么？')
+  assert.ok(calls.at(-1).tools?.some(tool => tool.name === 'recall_context'))
+  const results = calls.at(-1).messages.filter(message => message.role === 'tool').map(m => m.content[0].text)
+  assert.match(results[0], /Checkpoint\./)
+  assert.match(results[1], /定稿颜色是琥珀金/)
+  assert.doesNotMatch(results[1], /A{64}/)
+  assert.deepEqual(JSON.parse(results[2]).hits, [])
+  await send('继续')
+  assert.ok(JSON.stringify(calls.at(-1).messages).includes('定稿颜色是琥珀金'))
+})
+run('a recall can grow for a complete passage and paginate a longer one without silent gaps', async t => {
+  const { ctx, agent, command, send, calls, adapter } = await start(t, 'deepseek-v4-pro', {}, { window: 65536 })
+  const long = '交付范围' + '龘😀甲乙。'.repeat(1150) + '结束'
+  await send('完整段落' + '上下文\n'.repeat(950))
+  await send(long)
+  await ctx.compaction.compactNow(agent, new AbortController().signal)
+  async function read(args) {
+    adapter.toolCalls = [args]
+    await send('查找')
+    const result = calls.at(-1).messages.findLast(m => m.role === 'tool').content[0].text
+    assert.ok(resolveTokenizer('local', 'deepseek-v4-pro').count(result) <= 4096)
+    return JSON.parse(result)
+  }
+  const complete = await read({ query: '完整段落' })
+  assert.equal(complete.hits[0].text, '完整段落' + '上下文\n'.repeat(950))
+  assert.equal(complete.more, false)
+  let page = await read({ query: '交付范围' })
+  assert.ok(page.next && page.hits[0].partial)
+  let full = page.hits[0].text
+  while (page.more) {
+    page = await read({ query: '交付范围', cursor: page.next })
+    full += page.hits[0].text
+  }
+  assert.equal(full, long)
+  assert.ok((await command('/ctx')).text.includes('离线分词'))
+})
 function assertReading(live, snapshot, text, window) {
   const measured = Number(text.match(/预计输入 (\d+)/)[1])
   const { contextPressure, contextBreakdown } = snapshot()
@@ -221,12 +418,14 @@ run('workspace edits preserve framing, reject stale actions and survive temporar
   assert.ok(commands.every(e => e.data.args === undefined))
 })
 run('unknown routes only compact, never change output controls or enable recall', async t => {
-  const { send, command, calls } = await start(t, 'no-tokenizer', { threshold: 1000 })
+  const { send, command, calls, snapshot } = await start(t, 'no-tokenizer', { threshold: 1000 })
   await send('a'.repeat(2900))
   await send('b'.repeat(2500))
   assert.equal(calls.filter(r => r.purpose === 'compaction').length, 1)
   assert.match((await command('/ctx')).text, /仅自动压缩/)
   assert.equal((await command('/ctx undo')).kind, 'error')
+  assert.deepEqual(snapshot().dacRecall, [])
+  assert.ok(calls.every(call => !call.tools?.some(tool => tool.name === 'recall_context')))
   assert.equal(calls.at(-1).maxTokens, calls[0].maxTokens)
 })
 run('oversize L1 input never reaches the model and remains queued', async t => {
@@ -265,12 +464,11 @@ for (const total of [257999, 258000]) {
     const { send, calls, live, snapshot, command } = await start(t, 'deepseek-v4-pro', {}, {
       window: 1000000, observe: true,
     })
-    // Account for the system prompt supplied by the installed DSH build,
-    // 201 user tokens, the "OK" reply and 8 control tokens across both turns.
+    // Calibrate the fixed system/tool prefix from the first wire request.
+    // The reply and second turn add six control/content tokens before its text.
     await send('上下文\n'.repeat(100) + '你好')
-    const system = calls[0].messages.find(m => m.role === 'system')
-    const prefix = system?.content.map(b => b.text).join('\n\n').trim() ?? ''
-    const n = total - 210 - resolveTokenizer('local', 'deepseek-v4-pro').count(prefix)
+    const first = countRequest(resolveTokenizer('local', 'deepseek-v4-pro'), calls[0].messages, calls[0].tools)
+    const n = total - first.total - 6
     await send('上下文\n'.repeat(Math.floor(n / 2)) + (n % 2 ? '你好' : ''))
     assert.equal(calls.filter(call => call.purpose === 'compaction').length, total === 258000 ? 1 : 0)
     assertReading(live, snapshot, (await command('/ctx')).text, 384000)

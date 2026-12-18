@@ -3,6 +3,21 @@ import assert from 'node:assert/strict'
 import { chooseRange } from '../src/measure.mjs'
 import { pruneTools } from '../src/history.mjs'
 
+test('recall results survive pruning and leave with their whole batch at the next compression', () => {
+  const call = { type: 'tool-call', id: 'query', name: 'recall_context' }
+  const events = [
+    { type: 'user/message', data: { source: { kind: 'user' } } },
+    { type: 'assistant/message', data: { message: { content: [call] } } },
+    { type: 'tool/result', data: { message: { toolCallId: call.id, content: [{ type: 'text', text: 'a'.repeat(300) }] } } },
+    { type: 'assistant/message', data: { message: { content: [] } } },
+  ]
+  const nodes = events.map((_, seq) => ({ seq, tokens: 80 }))
+  const session = { eventAt: seq => events[seq], surface: { nodes: nodes.map(n => n.seq) },
+    deriveEventMessage: e => e.data.message, append() { assert.fail('recall was pruned') } }
+  assert.equal(pruneTools({ tokenMeter: { estimateMessage: () => 80 } }, session, { count: s => s.length }, 10), 0)
+  assert.deepEqual(chooseRange(session, nodes, 160, true), { start: 0, end: 2 })
+})
+
 test('a retained tool result keeps the initiating call outside the summary', () => {
   const events = [
     { type: 'system/message' },

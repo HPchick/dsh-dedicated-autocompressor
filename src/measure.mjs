@@ -1,5 +1,6 @@
 import { countDeepSeek } from './deepseek-prompt.mjs'
 import { createHash } from 'node:crypto'
+import { recallName } from './recall.mjs'
 
 // A successful DSH settlement follows its request on the surface. Keep only
 // numbers and a header fingerprint, never a second copy of the conversation.
@@ -109,9 +110,10 @@ export function countRequest(tokenizer, messages, tools, meter, options = {}) {
   return { ...stats, tools: schema.total }
 }
 
-export function measureStep(ctx, session, selection, pending, tokenizer) {
+export function measureStep(ctx, session, selection, pending, tokenizer, initialTools) {
   const meter = ctx.tokenMeter
   const header = session.requestHeader()
+  const tools = header ? header.tools : initialTools
   const same = header?.config.provider === selection.provider && header?.config.model === selection.model
   const measured = meter.measure(session, !header || same ? header : {
     ...header, config: { ...selection },
@@ -125,9 +127,9 @@ export function measureStep(ctx, session, selection, pending, tokenizer) {
     const costs = new Array(messages.length).fill(0)
     const route = {
       ...selection, reasoningEffort: selection.reasoningEffort ?? (same ? header.config.reasoningEffort : undefined),
-      toolHistory: session.toolHistory?.(),
+      toolHistory: header ? session.toolHistory?.() : undefined,
     }
-    const stats = countRequest(tokenizer, messages.concat(pending), header?.tools, meter, {
+    const stats = countRequest(tokenizer, messages.concat(pending), tools, meter, {
       ...requestOptions(ctx, route),
       nodes: measured.nodes, costs,
     })
@@ -135,7 +137,7 @@ export function measureStep(ctx, session, selection, pending, tokenizer) {
     const nodes = measured.nodes.map(({ seq }, i) => ({ seq, tokens: costs[i] }))
     return { ...stats, nodes }
   }
-  const stats = countRequest(tokenizer, pending, header?.tools, meter)
+  const stats = countRequest(tokenizer, pending, tools, meter)
   const pendingTokens = stats.total - stats.tools
   const nodes = measured.nodes.map(node => {
     const message = session.deriveEventMessage(session.eventAt(node.seq))
@@ -167,12 +169,17 @@ export function chooseRange(session, nodes, retain, hasNewInput) {
   if (nodes.length && session.eventAt(nodes[0].seq).type === 'system/message') first++
   let tail = nodes.reduce((sum, node, i) => sum + (i < first ? 0 : node.tokens), 0)
   let open = 0
+  let recallBatch = false
   let best, smallest
   for (let i = first; i < nodes.length; i++) {
     const { seq, tokens } = nodes[i]
     const event = session.eventAt(seq)
     if (event.type === 'assistant/message') {
-      open += event.data.message.content.filter(b => b.type === 'tool-call').length
+      for (const block of event.data.message.content) {
+        if (block.type !== 'tool-call') continue
+        open++
+        if (block.name === recallName) recallBatch = true
+      }
     }
     if (event.type === 'tool/result') open--
     if (open < 0) throw new Error('工具结果缺少对应调用，已停止自动压缩')
@@ -181,7 +188,10 @@ export function chooseRange(session, nodes, retain, hasNewInput) {
     if (i === first && event.data.source?.kind === 'compact-checkpoint') continue
     const range = { start: nodes[first].seq, end: seq }
     smallest ??= range
-    if (tail >= retain) best = range
+    // Keep the newest tool response available until the agent can read it.
+    // After that, include a recalled batch even if it crosses the tail target.
+    if (tail >= retain || recallBatch) best = range
+    recallBatch = false
   }
   return best ?? smallest
 }

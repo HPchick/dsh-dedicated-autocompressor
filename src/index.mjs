@@ -5,10 +5,12 @@ import { activeCheckpoint, editCheckpoint, latestCheckpoint, pruneTools, recallT
 import { registerSettings } from './settings.mjs'
 import { summaryStream } from './summary.mjs'
 import { installContextDisplay } from './context-display.mjs'
+import { installRecall } from './recall.mjs'
+import { openArchive } from './recall-archive.mjs'
 export { Config } from './settings.mjs'
 
 export const name = 'dsh-dedicated-autocompressor'
-export const inject = ['llm', 'tokenMeter', 'compaction', 'commands', 'sessionProjections']
+export const inject = ['llm', 'tokenMeter', 'compaction', 'commands', 'sessionProjections', 'tools']
 const overflow = 'CONTEXT_WINDOW_EXCEEDED'
 
 function routeKey({ provider, model }) {
@@ -48,15 +50,28 @@ function describe(route, stats, budget, full) {
     (full ? '可使用 /ctx undo 在下一次请求临时展开最近摘要。' : '使用 DSH 计量器。')
 }
 
-export function apply(ctx, config = {}) {
+export async function apply(ctx, config = {}) {
   const settings = registerSettings(ctx, config)
   installContextDisplay(ctx, settings)
+  const archive = await openArchive(ctx)
   const states = new WeakMap()
   const running = new Map()
   function stateOf(agent) {
     if (!states.has(agent)) states.set(agent, {})
     return states.get(agent)
   }
+  installRecall(ctx, agent => {
+    const route = agent.model.current()
+    return route && resolveTokenizer(route.provider, route.model, settings())
+  }, archive, agent => {
+    const step = stateOf(agent).step
+    if (!step?.tokenizer) return 4096
+    const current = measureStep(ctx, agent.session, agent.model.current(), [], step.tokenizer)
+    return step.budget.inputLimit - current.total - 256 - (step.recalled ?? 0)
+  }, (agent, tokens) => {
+    const step = stateOf(agent).step
+    if (step) step.recalled = (step.recalled ?? 0) + tokens
+  })
   function restore(agent) {
     const state = stateOf(agent)
     const saved = state.restore
@@ -79,6 +94,7 @@ export function apply(ctx, config = {}) {
         let request
         try { request = JSON.parse(action) } catch { return { kind: 'error', text: '摘要操作格式有误。' } }
         if (agent.status !== 'idle') return { kind: 'error', text: '请在回答结束后重试。' }
+        if (['note', 'forget'].includes(request.action)) return archive.change(agent.session, request)
         target = activeCheckpoint(agent.session, request.seq)
         if (!target) return { kind: 'error', text: '此版本已被编辑或并入后续摘要，无法再修改。' }
         if (request.action === 'edit') {
@@ -130,7 +146,11 @@ export function apply(ctx, config = {}) {
     const info = await ctx.llm.resolveModelInfo(provider, model, signal)
     signal.throwIfAborted()
     const pending = decision.messages
-    const measure = () => measureStep(ctx, session, modelSelection, pending, tokenizer)
+    const initialTools = tokenizer && !session.requestHeader()
+      ? ctx.tools.getAll(agent).map(({ name, description, parameters, deferLoading }) =>
+          ({ name, description, parameters, ...(deferLoading && { deferLoading }) }))
+      : undefined
+    const measure = () => measureStep(ctx, session, modelSelection, pending, tokenizer, initialTools)
     let recall = false
     if (tokenizer && state.undo?.route === route) {
       const checkpoint = activeCheckpoint(session, state.undo.seq)
@@ -201,7 +221,13 @@ export function apply(ctx, config = {}) {
   // A refreshed system section or a new tool schema can first appear here.
   // Refuse the over-budget request before entering the adapter, never mid-stream.
   ctx.on('llm/stream', (req, next) => {
-    if (req.purpose === 'compaction') return summaryStream(ctx, req, next, settings())
+    if (req.purpose === 'compaction') {
+      const options = settings()
+      const pending = archive.pending.get(req.sessionId)
+      const route = pending?.session.requestHeader()?.config
+      return summaryStream(ctx, req, next, options,
+        route && resolveTokenizer(route.provider, route.model, options) ? pending : undefined)
+    }
     const step = running.get(req.sessionId)?.step
     if (!step?.tokenizer || req.purpose || step.route !== routeKey(req)) return next()
     const actual = checkRequest(ctx, step.session, step.tokenizer, req)
