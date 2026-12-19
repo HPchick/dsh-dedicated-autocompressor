@@ -211,6 +211,31 @@ run('restarting the plugin restores this window while a DSH fork cannot look up 
   await send('读取')
   assert.match(calls.at(-1).messages.findLast(m => m.role === 'tool').content[0].text, /仅父窗口可读/)
 })
+for (const model of ['deepseek-flash', 'no-tokenizer']) {
+  run('the compaction guide only extends DSH’s final instruction for ' + model, async t => {
+    const { agent, ctx, calls, send } = await start(t, model, { summaryModel: 'gateway/writer' },
+      { window: 64000, catalog: { gateway: { writer: thinking } } })
+    await send('原始设定。'.repeat(200))
+    const original = calls[0]
+    await compact(ctx, agent)
+    const req = calls[1]
+    assert.equal(req.purpose, 'compaction')
+    assert.equal(req.model, 'writer')
+    assert.deepEqual(req.tools, original.tools)
+    assert.deepEqual(req.messages.slice(0, original.messages.length), original.messages)
+    const last = req.messages.at(-1)
+    assert.equal(last.role, 'user')
+    assert.match(last.content[0].text, /CONTEXT CHECKPOINT COMPACTION/)
+    const guide = last.content.at(-1).text
+    assert.match(guide, /latest explicit correction/i)
+    assert.match(guide, /unverified/i)
+    assert.match(guide, /fiction/i)
+    assert.equal(guide.includes('<dsh-recall>'), model !== 'no-tokenizer')
+    await send('继续')
+    assert.doesNotMatch(JSON.stringify([original.messages, calls.at(-1).messages, agent.session.deriveMessages()]),
+      /latest explicit correction/i)
+  })
+}
 run('the summary model separates editable notes from the active checkpoint and the next request', async t => {
   const summary = '现在继续绘图。\n<dsh-recall>配色约定\n色号是 FFEEDD，备选薄荷绿。</dsh-recall>'
   const { ctx, agent, send, adapter, calls, snapshot, command } = await start(t, 'deepseek-flash', {}, { summary, window: 64000 })

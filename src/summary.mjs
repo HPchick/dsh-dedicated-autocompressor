@@ -1,3 +1,5 @@
+import { compressionGuide } from './compression-guide.mjs'
+
 // Bare model names stay on the conversation's provider. An explicit choice
 // from DSH's model catalog includes a provider and may cross that boundary.
 export async function resolveSummary(ctx, request, settings) {
@@ -35,14 +37,6 @@ export async function resolveSummary(ctx, request, settings) {
   const supported = info.reasoning?.efforts?.some(item => item.id === summaryEffort)
   return { provider, model, reasoningEffort: supported ? summaryEffort : undefined }
 }
-
-const instruction = [
-  'Keep the main checkpoint minimal and self-contained. Preserve the user’s goal, latest corrections, hard constraints, unresolved questions and next action.',
-  'Then append a separate block exactly as below, in the conversation language. It is stored outside the active prompt.',
-  '<dsh-recall>Short searchable title',
-  'Important secondary details omitted from the main checkpoint, exact terms, identifiers, quotes with attribution or decisions with their reasons. Omit private reasoning, credentials and raw tool dumps. At most 1000 tokens.',
-  '</dsh-recall>',
-].join('\n')
 
 // Only the final compaction instruction changes. The replay prefix, tools
 // and the main agent stream are untouched. Accept plain summaries as-is.
@@ -87,10 +81,12 @@ export async function* summaryStream(ctx, request, next, settings, pending) {
     else request.reasoningEffort = target.reasoningEffort
   }
   const last = request.messages.at(-1)
-  if (pending && last?.role === 'user' && last.content[0]?.type === 'text') {
-    pending.enabled = true
-    request.messages = [...request.messages.slice(0, -1), { ...last,
-      content: [...last.content, { type: 'text', text: instruction }] }]
-    yield* splitSummary(next(), pending)
-  } else yield* next()
+  if (last?.role !== 'user' || last.content[0]?.type !== 'text') return yield* next()
+  // Append to the final instruction only. Keep the provider's cacheable
+  // history intact even when the writer differs from the conversation model.
+  const guide = { type: 'text', text: compressionGuide(!!pending) }
+  request.messages = [...request.messages.slice(0, -1), { ...last, content: [...last.content, guide] }]
+  if (!pending) return yield* next()
+  pending.enabled = true
+  yield* splitSummary(next(), pending)
 }

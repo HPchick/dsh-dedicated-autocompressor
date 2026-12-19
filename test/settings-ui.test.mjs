@@ -98,7 +98,7 @@ test('native settings card stages edits and saves one revision-fenced patch', { 
       { id: 'demo', name: 'Demo', reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }], defaultEffort: 'medium' } },
       { id: 'fixed', name: 'Fixed' },
     ] }] }, () => {}],
-    useEffect: () => {},
+    useEffect: () => {}, useLayoutEffect: () => {},
     createElement: (type, props, ...children) => ({ type, props, children: children.flat() }),
   } : primitives)
   const t = key => labels[key]
@@ -129,30 +129,46 @@ test('native settings card stages edits and saves one revision-fenced patch', { 
   field('trigger').onClick()
   assert.equal(field('trigger')['aria-expanded'], true)
   const model = field('model')
-  assert.equal(model.value, 'deepseek-v4-pro')
+  assert.equal(model['aria-haspopup'], 'listbox')
   assert.equal(slider().value, 2)
   assert.equal(slider().type, 'range')
   const picker = render({ ...face, t, useCompressor: state }).children[1]
+  assert.equal(find(picker, p => p.className === 'dac-ring'), undefined)
   function buttons(node) {
     return node?.type === 'button' ? [node.props] : node?.children?.flatMap(buttons) ?? []
   }
-  const [trigger, reset] = buttons(picker)
-  assert.equal(buttons(picker).length, 2)
+  const [trigger, toggle, reset] = buttons(picker)
+  assert.equal(buttons(picker).length, 3)
+  assert.equal(toggle.id, id + '-model')
   assert.equal(trigger.id, id + '-trigger')
   assert.equal(reset.title, labels.resetModel)
   slider().onChange({ target: { value: '3' } })
   assert.equal(state().summaryEffort.text, 'max')
   slider().onChange({ target: { value: '1' } })
   assert.equal(state().summaryEffort.text, 'low')
-  model.onChange({ target: { value: 'local/fixed' } })
+  const options = () => buttons(render({ ...face, t, useCompressor: state }).children[1])
+    .filter(p => p.role === 'option')
+  function choose(value) {
+    field('model').onClick()
+    assert.equal(field('panel').role, 'listbox')
+    assert.equal(field('panel')['aria-label'], '选择模型')
+    const rows = options()
+    assert.deepEqual(rows.filter(p => p['aria-selected']).map(p => p.value),
+      [state().summaryModel.text || 'deepseek-v4-pro'])
+    rows.find(p => p.value === value).onClick()
+    assert.equal(field('panel').role, 'group')
+  }
+  choose('deepseek-v4-pro')
+  assert.equal(state().summaryEffort.text, 'low')
+  choose('local/fixed')
   assert.equal(slider().disabled, true)
-  model.onChange({ target: { value: 'current' } })
+  choose('current')
   assert.equal(slider().disabled, true)
   assert.equal(slider()['aria-valuetext'], '跟随对话')
   reset.onClick()
-  assert.equal(field('model').value, 'deepseek-v4-pro')
+  assert.equal(field('model').title, 'DeepSeek V4 Pro')
   assert.equal(slider().value, 2)
-  model.onChange({ target: { value: 'local/demo' } })
+  choose('local/demo')
   assert.equal(slider().max, 1)
   assert.equal(slider()['aria-valuetext'], '中')
   slider().onChange({ target: { value: '0' } })

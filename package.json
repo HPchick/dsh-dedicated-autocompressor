@@ -1,6 +1,6 @@
 {
   "name": "dsh-dedicated-autocompressor",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "Automatic context compression, editable summaries and one-request recall for DeepSeek Harness.",
   "keywords": [
     "dsh-plugin",

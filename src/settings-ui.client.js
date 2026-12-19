@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-dedicated-autocompressor',
   factory(require) {
-    const { createElement: h, useEffect, useRef, useState } = require('react')
+    const { createElement: h, useEffect, useLayoutEffect, useRef, useState } = require('react')
     const { SettingsFormModel, SettingsForm, SettingsValueField, settingsTextField, SegmentedControl,
       DisclosureRow, IconApiOutlineRegular } =
       require('@deepseek-ai/dsh-client-ui-primitives/client')
@@ -24,6 +24,7 @@ window.__ModuleLoader__.load({
       cancel: '在发出下一条消息前取消重读。',
       support: '所有模型都能自动压缩。重读原文和裁剪工具输出需要本地分词器。',
       summaryModel: '压缩模型', summaryEffort: '思考强度', currentModel: '跟随对话模型',
+      chooseModel: '选择模型', useEffort: '沿用当前对话的思考强度',
       resetModel: '恢复默认模型和思考强度',
       autoRoute: '只用于生成摘要。当前服务没有该模型时，沿用对话模型。',
       fixedRoute: '生成摘要时，会把待压缩的历史消息发送给所选服务。',
@@ -58,6 +59,7 @@ window.__ModuleLoader__.load({
       cancel: 'Cancel the reread before sending your next message.',
       support: 'All models support automatic compression. Rereading and trimming require a local tokenizer.',
       summaryModel: 'Summary model', summaryEffort: 'Reasoning effort', currentModel: 'Conversation model',
+      chooseModel: 'Select model', useEffort: 'Use the conversation’s reasoning effort',
       resetModel: 'Reset model and reasoning effort',
       autoRoute: 'For summaries only. Uses the conversation model if this provider lacks the selected model.',
       fixedRoute: 'The selected provider receives the conversation history to summarize.',
@@ -187,7 +189,7 @@ window.__ModuleLoader__.load({
       }
       .dac-picker button:disabled, .dac-picker .dac-rail:has(:disabled) { opacity:.45; cursor:default }
       .dac-picker button:enabled:hover { background:var(--tint) }
-      .dac-picker button:focus-visible, .dac-picker :is(.dac-model,.dac-rail):has(:focus-visible) {
+      .dac-picker button:focus-visible, .dac-picker .dac-rail:has(:focus-visible) {
         outline:2px solid var(--blue); outline-offset:3px;
       }
       .dac-picker .dac-trigger {
@@ -197,13 +199,30 @@ window.__ModuleLoader__.load({
       .dac-picker .dac-trigger:hover { box-shadow:inset 0 0 0 1px var(--line) }
       .dac-picker .dac-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
       .dac-picker .dac-current { flex:none; max-width:50%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--muted); opacity:.8 }
-      .dac-picker .dac-ring { position:absolute; right:calc(100% + 10px); color:var(--muted); opacity:.8 }
-      .dac-picker .dac-anchor { display:flex; justify-content:flex-end; margin-left:auto; max-width:100%; padding-left:30px; box-sizing:border-box }
+      .dac-picker .dac-anchor { display:flex; justify-content:flex-end; margin-left:auto; max-width:100%; min-width:0 }
       .dac-picker .dac-panel {
         box-sizing:border-box; position:absolute; z-index:10; right:0; bottom:calc(100% - 6px);
         width:min(382px, 100%); padding:12px 18px 15px; background:var(--dsw-alias-bg-layer-1, white);
+        color:inherit; overflow:auto; margin:0; top:auto; left:auto; overscroll-behavior:contain;
         border:1px solid var(--line); border-radius:24px; box-shadow:0 10px 22px -5px #0002,0 2px 5px #00000005;
       }
+      .dac-picker .dac-panel:popover-open { position:fixed; inset:auto }
+      .dac-picker .dac-menu {
+        padding:7px 6px; max-height:480px; scrollbar-width:thin; scrollbar-color:color-mix(in srgb,currentColor 29%,transparent) transparent;
+        font-size:18px; font-weight:400; line-height:1.35; text-align:left;
+      }
+      .dac-picker .dac-menu-title { padding:6px 11px 8px; color:var(--muted) }
+      .dac-picker .dac-provider {
+        color:var(--muted); font-size:14px; margin:6px 10px 2px; padding-top:10px;
+        border-top:1px solid var(--line); overflow-wrap:anywhere;
+      }
+      .dac-picker .dac-option {
+        width:100%; gap:10px; justify-content:space-between; min-height:43px; padding:8px 12px 8px 11px;
+        border-radius:18px; text-align:left; color:inherit; box-sizing:border-box; scroll-margin:6px;
+      }
+      .dac-picker .dac-option:focus-visible { background:var(--tint); outline-offset:-2px }
+      .dac-picker .dac-option svg { flex:none; opacity:.86 }
+      .dac-picker .dac-option small { display:block; margin-top:1px; font-size:16px; color:var(--muted) }
       .dac-picker .dac-head { position:relative; padding:4px 26px 0; text-align:center }
       .dac-picker .dac-icon { position:absolute; top:0; right:-10px; width:34px; height:36px; opacity:.78 }
       .dac-picker .dac-effort {
@@ -216,7 +235,7 @@ window.__ModuleLoader__.load({
       }
       .dac-picker .dac-model:hover { color:inherit }
       .dac-picker .dac-model svg { flex:none }
-      .dac-picker :is(select,input) {
+      .dac-picker input {
         position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; margin:0; padding:0;
       }
       .dac-picker .dac-rail {
@@ -237,6 +256,7 @@ window.__ModuleLoader__.load({
     const paths = {
       reset: 'M3 4v5h5 M3 9a9.5 9.5 0 1 1 .4 7.1',
       next: 'm9 5 7 7-7 7',
+      check: 'm3 13 7 7L21 4',
     }
     function icon(key, size = 22) {
       return h('svg', { width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': true, fill: 'none',
@@ -245,24 +265,73 @@ window.__ModuleLoader__.load({
     }
 
     const nativeLevels = ['off', 'low', 'high', 'max'].map(id => ({ id }))
+
+    // The DSH settings pane scrolls and can clip absolutely positioned children.
+    // A manual popover stays inside the settings focus scope in the DOM.
+    function positionPanel(anchor, panel) {
+      const rect = anchor.querySelector('.dac-trigger').getBoundingClientRect()
+      const width = Math.min(382, anchor.parentElement.clientWidth, window.innerWidth - 24)
+      const above = rect.top - 22
+      const below = window.innerHeight - rect.bottom - 22
+      // The model catalog can arrive after the menu first opens. Reserve
+      // space for the complete list and limit growth to the chosen side.
+      const targetHeight = panel.classList.contains('dac-menu') ? 480 : panel.scrollHeight + 2
+      const up = above >= targetHeight || above >= below
+      Object.assign(panel.style, {
+        width: width + 'px',
+        left: Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12)) + 'px',
+        maxHeight: Math.min(480, Math.max(0, up ? above : below)) + 'px',
+        top: up ? 'auto' : rect.bottom + 10 + 'px',
+        bottom: up ? window.innerHeight - rect.top + 10 + 'px' : 'auto',
+      })
+    }
+
+    function moveOption(event) {
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+      const options = Array.from(event.currentTarget.querySelectorAll('[role=option]:enabled'))
+      if (!options.length) return
+      event.preventDefault()
+      event.stopPropagation()
+      const index = options.indexOf(document.activeElement)
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+        : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
+      options[next].focus({ preventScroll: true })
+      options[next].scrollIntoView({ block: 'nearest' })
+    }
+
     function usePicker() {
-      const [open, setOpen] = useState(false)
+      const [view, show] = useState(false)
       const root = useRef(null)
-      useEffect(() => {
-        if (!open) return
+      useLayoutEffect(() => {
+        if (!view) return
         const anchor = root.current
-        const panel = anchor.querySelector('[role=group]')
-        panel.scrollIntoView({ block: 'nearest' })
-        const focusTarget = panel.querySelector('input:enabled') ?? panel.querySelector('select')
-        focusTarget.focus({ preventScroll: true })
+        const panel = anchor.querySelector('.dac-panel')
+        function place(event) {
+          if (event?.target !== panel) positionPanel(anchor, panel)
+        }
+        if (panel.showPopover) {
+          panel.showPopover()
+          place()
+          window.addEventListener('resize', place)
+          window.addEventListener('scroll', place, true)
+        } else panel.scrollIntoView({ block: 'nearest' })
+        const target = view === 'models'
+          ? panel.querySelector('[aria-selected=true]:enabled') ?? panel.querySelector('[role=option]:enabled')
+          : panel.querySelector('input:enabled') ?? panel.querySelector('.dac-model')
+        target?.focus({ preventScroll: true })
+        if (view === 'models') target?.scrollIntoView({ block: 'nearest' })
         function outside(event) {
-          if (!anchor.contains(event.target)) setOpen(false)
+          if (!anchor.contains(event.target)) show(false)
         }
         function escape(event) {
           if (event.key !== 'Escape') return
+          event.preventDefault()
           event.stopPropagation()
-          setOpen(false)
-          anchor.querySelector('.dac-trigger').focus()
+          if (view === 'models') show('effort')
+          else {
+            show(false)
+            anchor.querySelector('.dac-trigger').focus({ preventScroll: true })
+          }
         }
         document.addEventListener('pointerdown', outside, true)
         document.addEventListener('focusin', outside, true)
@@ -271,11 +340,14 @@ window.__ModuleLoader__.load({
           document.removeEventListener('pointerdown', outside, true)
           document.removeEventListener('focusin', outside, true)
           document.removeEventListener('keydown', escape, true)
+          window.removeEventListener('resize', place)
+          window.removeEventListener('scroll', place, true)
+          panel.hidePopover?.()
         }
-      }, [open])
-      return { open, setOpen, root }
+      }, [view])
+      return { view, show, root }
     }
-    function modelRow(state, t, edit, reset, catalog, { open, setOpen, root }) {
+    function modelRow(state, t, edit, reset, catalog, { view, show, root }) {
       const selected = state.summaryModel.text || 'deepseek-v4-pro'
       const groups = catalog?.groups ?? []
       function builtIn(model, name) {
@@ -288,17 +360,9 @@ window.__ModuleLoader__.load({
         ['deepseek-flash', builtIn('deepseek-flash', 'DeepSeek Flash')],
         ['current', { name: t('currentModel') }],
       ])
-      const option = (key, label, disabled = false) => h('option', { key, value: key, disabled }, label)
-      const entries = Array.from(choices, ([key, model]) => option(key, model.name))
       for (const group of groups) {
-        entries.push(h('optgroup', { key: group.id, label: group.name },
-          group.models.map(model => {
-            const key = group.id + '/' + model.id
-            choices.set(key, model)
-            return option(key, model.name + ' · ' + group.name)
-          })))
+        for (const model of group.models) choices.set(group.id + '/' + model.id, model)
       }
-      if (!choices.has(selected)) entries.push(option(selected, t('unavailableModel') + ' · ' + selected, true))
       const levels = choices.get(selected)?.reasoning?.efforts ?? []
       function defaultLevel(key) {
         const reasoning = choices.get(key)?.reasoning
@@ -321,32 +385,48 @@ window.__ModuleLoader__.load({
       const adjustable = !disabled && levels.length > 1
       const last = levels.length - 1
       const ratio = last > 0 ? index / last : 0
+      function option(key) {
+        const current = key === selected
+        const label = choices.get(key)?.name || t('unavailableModel') + ' · ' + key
+        return h('button', { key, type: 'button', role: 'option', value: key, className: 'dac-option',
+          'aria-selected': current, tabIndex: current ? 0 : -1, title: key.includes('/') ? label + ' · ' + key : label,
+          disabled: disabled || !choices.has(key),
+          onClick: () => {
+            if (!current) {
+              edit('summaryModel', key)
+              edit('summaryEffort', defaultLevel(key))
+            }
+            show('effort')
+          } },
+          h('span', { className: 'dac-name' }, label, key === 'current' && h('small', null, t('useEffort'))),
+          current && icon('check', 20))
+      }
       return h('section', { className: 'dac-picker' },
         h('style', null, pickerStyles),
         h('span', { style: { fontWeight: 500 } }, t('summaryModel')),
         h('div', { ref: root, className: 'dac-anchor' },
           h('button', { type: 'button', id: id + '-trigger', className: 'dac-trigger', disabled, title,
-            'aria-expanded': open, 'aria-controls': open ? id + '-panel' : undefined,
-            'aria-label': [t('summaryModel'), title, effort].join(' · '), onClick: () => setOpen(!open) },
-            h('svg', { className: 'dac-ring', 'aria-hidden': true, width: 20, height: 20, viewBox: '0 0 20 20',
-              fill: 'none', stroke: 'currentColor', strokeWidth: 3 },
-              h('circle', { cx: 10, cy: 10, r: 7.5, opacity: .2 }),
-              h('circle', { cx: 10, cy: 10, r: 7.5, pathLength: 100, strokeDasharray: ratio * 100 + ' 100',
-                transform: 'rotate(-90 10 10)' })),
+            'aria-expanded': !!view, 'aria-controls': view ? id + '-panel' : undefined,
+            'aria-label': [t('summaryModel'), title, effort].join(' · '), onClick: () => show(view ? false : 'effort') },
             h('span', { className: 'dac-name' }, name),
             levels.length > 0 && h('span', { className: 'dac-current' }, effort)),
-          open && h('div', { role: 'group', id: id + '-panel', className: 'dac-panel', 'aria-label': t('summaryModel') },
+          view === 'models' && h('div', { key: 'models', role: 'listbox', id: id + '-panel', popover: 'manual',
+            className: 'dac-panel dac-menu', 'aria-label': t('chooseModel'), onKeyDown: moveOption },
+            h('div', { className: 'dac-menu-title', 'aria-hidden': true }, t('chooseModel')),
+            option('current'), option('deepseek-v4-pro'), option('deepseek-flash'),
+            !choices.has(selected) && option(selected),
+            ...groups.filter(group => group.models.length).map(group =>
+              h('div', { role: 'group', key: group.id, 'aria-label': group.name },
+                h('div', { className: 'dac-provider', 'aria-hidden': true }, group.name),
+                group.models.map(model => option(group.id + '/' + model.id))))),
+          view === 'effort' && h('div', { key: 'effort', role: 'group', id: id + '-panel', popover: 'manual',
+            className: 'dac-panel', 'aria-label': t('summaryModel') },
             h('div', { className: 'dac-head' },
               h('div', { style: { minWidth: 0 } },
                 h('div', { className: 'dac-effort dac-name', 'aria-live': 'polite' }, effort),
-                h('div', { className: 'dac-model', title },
-                  h('span', { className: 'dac-name' }, name), icon('next', 16),
-                  h('select', { id: id + '-model', 'aria-label': t('summaryModel'), value: selected, disabled,
-                    onChange: event => {
-                      const key = event.target.value
-                      edit('summaryModel', key)
-                      edit('summaryEffort', defaultLevel(key))
-                    } }, entries))),
+                h('button', { type: 'button', id: id + '-model', className: 'dac-model', title, disabled,
+                  'aria-label': t('chooseModel') + ' · ' + title, 'aria-haspopup': 'listbox', onClick: () => show('models') },
+                  h('span', { className: 'dac-name' }, name), icon('next', 16))),
               h('button', { type: 'button', className: 'dac-icon', disabled, title: t('resetModel'),
                 'aria-label': t('resetModel'), onClick: () => { reset('summaryModel'); reset('summaryEffort') } }, icon('reset'))),
             h('div', { className: 'dac-rail', style: { '--pos': ratio * 100 + '%' } },
