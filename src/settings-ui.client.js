@@ -172,6 +172,9 @@ window.__ModuleLoader__.load({
       h('div', { style: { fontSize: 12, borderTop: '1px solid var(--dsw-alias-border-l2)', paddingTop: 8 } }, t('support')))
     }
 
+    const pickerWidth = 264
+    const menuHeight = 320
+    const pickerGap = 7
     const pickerStyles = `
       .dac-picker {
         --muted: var(--dsw-alias-label-secondary, #717478);
@@ -179,7 +182,7 @@ window.__ModuleLoader__.load({
         --tint: var(--dsw-alias-interactive-bg-hover, #f1f1f1);
         --blue: #4984ff;
         display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
-        gap:8px; position:relative; font-size:13px; padding:16px 0 12px; border-bottom:1px solid var(--line);
+        gap:6px; position:relative; font-size:13px; padding:12px 0; border-bottom:1px solid var(--line);
       }
       /* Keep the thumb and end caps circular under DSH's global corner style. */
       .dac-picker * { corner-shape:round }
@@ -193,45 +196,55 @@ window.__ModuleLoader__.load({
         outline:2px solid var(--blue); outline-offset:3px;
       }
       .dac-picker .dac-trigger {
-        margin-left:auto; max-width:100%; gap:5px; padding:0 14px; height:42px; background:var(--tint);
-        font-size:18px; line-height:1.3; color:inherit; position:relative;
+        margin-left:auto; max-width:100%; gap:4px; padding:0 10px; height:30px; background:var(--tint);
+        line-height:1.3; color:inherit; position:relative;
       }
       .dac-picker .dac-trigger:hover { box-shadow:inset 0 0 0 1px var(--line) }
       .dac-picker .dac-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
       .dac-picker .dac-current { flex:none; max-width:50%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--muted); opacity:.8 }
       .dac-picker .dac-anchor { display:flex; justify-content:flex-end; margin-left:auto; max-width:100%; min-width:0 }
       .dac-picker .dac-panel {
-        box-sizing:border-box; position:absolute; z-index:10; right:0; bottom:calc(100% - 6px);
-        width:min(382px, 100%); padding:12px 18px 15px; background:var(--dsw-alias-bg-layer-1, white);
+        box-sizing:border-box; position:absolute; z-index:10; right:0; bottom:calc(100% - 12px + ${pickerGap}px);
+        width:min(${pickerWidth}px, 100%); padding:9px 13px 13px; background:var(--dsw-alias-bg-layer-1, white);
         color:inherit; overflow:auto; margin:0; top:auto; left:auto; overscroll-behavior:contain;
-        border:1px solid var(--line); border-radius:24px; box-shadow:0 10px 22px -5px #0002,0 2px 5px #00000005;
+        border:1px solid var(--line); border-radius:17px; box-shadow:0 7px 18px -5px #0002,0 2px 4px #00000005;
+        transform-origin:right bottom;
       }
       .dac-picker .dac-panel:popover-open { position:fixed; inset:auto }
-      .dac-picker .dac-menu {
-        padding:7px 6px; max-height:480px; scrollbar-width:thin; scrollbar-color:color-mix(in srgb,currentColor 29%,transparent) transparent;
-        font-size:18px; font-weight:400; line-height:1.35; text-align:left;
+      .dac-picker .dac-panel[data-side=below] { transform-origin:right top; --dac-offset:-5px }
+      @media (prefers-reduced-motion: no-preference) {
+        @keyframes dac-picker-open {
+          from { opacity:0; transform:translateY(var(--dac-offset, 5px)) scale(.95) }
+          to { opacity:1; transform:none }
+        }
+        .dac-picker .dac-panel { animation:dac-picker-open 180ms cubic-bezier(.2,.8,.2,1) }
+        .dac-picker button { transition:background-color 110ms ease, color 110ms ease, box-shadow 110ms ease }
       }
-      .dac-picker .dac-menu-title { padding:6px 11px 8px; color:var(--muted) }
+      .dac-picker .dac-menu {
+        padding:5px; max-height:${menuHeight}px; scrollbar-width:thin; scrollbar-color:color-mix(in srgb,currentColor 29%,transparent) transparent;
+        font-size:13px; font-weight:400; line-height:1.4; text-align:left;
+      }
+      .dac-picker .dac-menu-title { padding:5px 8px; color:var(--muted) }
       .dac-picker .dac-provider {
-        color:var(--muted); font-size:14px; margin:6px 10px 2px; padding-top:10px;
+        color:var(--muted); font-size:12px; margin:4px 8px 2px; padding-top:7px;
         border-top:1px solid var(--line); overflow-wrap:anywhere;
       }
       .dac-picker .dac-option {
-        width:100%; gap:10px; justify-content:space-between; min-height:43px; padding:8px 12px 8px 11px;
-        border-radius:18px; text-align:left; color:inherit; box-sizing:border-box; scroll-margin:6px;
+        width:100%; gap:8px; justify-content:space-between; min-height:32px; padding:6px 9px;
+        border-radius:12px; text-align:left; color:inherit; box-sizing:border-box; scroll-margin:5px;
       }
       .dac-picker .dac-option:focus-visible { background:var(--tint); outline-offset:-2px }
       .dac-picker .dac-option svg { flex:none; opacity:.86 }
-      .dac-picker .dac-option small { display:block; margin-top:1px; font-size:16px; color:var(--muted) }
-      .dac-picker .dac-head { position:relative; padding:4px 26px 0; text-align:center }
-      .dac-picker .dac-icon { position:absolute; top:0; right:-10px; width:34px; height:36px; opacity:.78 }
+      .dac-picker .dac-option small { display:block; margin-top:1px; font-size:12px; color:var(--muted) }
+      .dac-picker .dac-head { position:relative; padding:1px 20px 0; text-align:center }
+      .dac-picker .dac-icon { position:absolute; top:-2px; right:-7px; width:28px; height:28px; opacity:.78 }
       .dac-picker .dac-effort {
-        font-size:21px; font-weight:550; color:color-mix(in srgb, var(--blue) 60%, var(--dsw-alias-label-primary, #111));
-        line-height:29px;
+        font-size:15px; font-weight:550; color:color-mix(in srgb, var(--blue) 60%, var(--dsw-alias-label-primary, #111));
+        line-height:21px;
       }
       .dac-picker .dac-model {
         position:relative; display:flex; width:fit-content; max-width:100%; align-items:center; margin:auto;
-        color:var(--muted); font-size:16px; line-height:24px; border-radius:6px;
+        color:var(--muted); font-size:13px; line-height:20px; border-radius:6px;
       }
       .dac-picker .dac-model:hover { color:inherit }
       .dac-picker .dac-model svg { flex:none }
@@ -239,18 +252,19 @@ window.__ModuleLoader__.load({
         position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; margin:0; padding:0;
       }
       .dac-picker .dac-rail {
-        margin:20px 0 3px; position:relative; height:36px; background:color-mix(in srgb, currentColor 9%, transparent);
+        --thumb:26px; --radius:calc(var(--thumb) / 2);
+        margin:13px 0 1px; position:relative; height:23px; background:color-mix(in srgb, currentColor 9%, transparent);
         border-radius:99px; box-shadow:inset 0 0 0 1px #8881;
       }
-      .dac-picker .dac-scale { position:absolute; inset:0 20px }
-      .dac-picker .dac-fill { position:absolute; inset:0 auto 0 -20px; width:calc(20px + var(--pos)); border-radius:99px 0 0 99px; background:var(--blue) }
+      .dac-picker .dac-scale { position:absolute; inset:0 var(--radius) }
+      .dac-picker .dac-fill { position:absolute; inset:0 auto 0 calc(-1 * var(--radius)); width:calc(var(--radius) + var(--pos)); border-radius:99px 0 0 99px; background:var(--blue) }
       .dac-picker .dac-dot, .dac-picker .dac-thumb {
-        position:absolute; top:50%; transform:translate(-50%,-50%); width:6px; height:6px; border-radius:50%; background:#8888;
+        position:absolute; top:50%; transform:translate(-50%,-50%); width:4px; height:4px; border-radius:50%; background:#8888;
       }
-      .dac-picker .dac-thumb { width:40px; height:40px; left:var(--pos); background:white; box-shadow:0 1px 4px #0002,0 0 0 1px #0001 }
-      .dac-picker input[type=range] { appearance:none; touch-action:pan-y; direction:ltr; height:42px; top:-3px; border:0 }
-      .dac-picker input[type=range]::-webkit-slider-thumb { appearance:none; width:40px; height:40px }
-      .dac-picker input[type=range]::-moz-range-thumb { width:40px; height:40px; border:0 }
+      .dac-picker .dac-thumb { width:var(--thumb); height:var(--thumb); left:var(--pos); background:white; box-shadow:0 1px 4px #0002,0 0 0 1px #0001 }
+      .dac-picker input[type=range] { appearance:none; touch-action:pan-y; direction:ltr; height:35px; top:-6px; border:0 }
+      .dac-picker input[type=range]::-webkit-slider-thumb { appearance:none; width:var(--thumb); height:var(--thumb) }
+      .dac-picker input[type=range]::-moz-range-thumb { width:var(--thumb); height:var(--thumb); border:0 }
       .dac-picker input:disabled { cursor:default }
     `
     const paths = {
@@ -258,7 +272,7 @@ window.__ModuleLoader__.load({
       next: 'm9 5 7 7-7 7',
       check: 'm3 13 7 7L21 4',
     }
-    function icon(key, size = 22) {
+    function icon(key, size = 16) {
       return h('svg', { width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': true, fill: 'none',
         stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
         h('path', { d: paths[key] }))
@@ -270,19 +284,18 @@ window.__ModuleLoader__.load({
     // A manual popover stays inside the settings focus scope in the DOM.
     function positionPanel(anchor, panel) {
       const rect = anchor.querySelector('.dac-trigger').getBoundingClientRect()
-      const width = Math.min(382, anchor.parentElement.clientWidth, window.innerWidth - 24)
-      const above = rect.top - 22
-      const below = window.innerHeight - rect.bottom - 22
-      // The model catalog can arrive after the menu first opens. Reserve
-      // space for the complete list and limit growth to the chosen side.
-      const targetHeight = panel.classList.contains('dac-menu') ? 480 : panel.scrollHeight + 2
-      const up = above >= targetHeight || above >= below
+      const width = Math.min(pickerWidth, anchor.parentElement.clientWidth, window.innerWidth - 24)
+      const above = rect.top - pickerGap - 12
+      const below = window.innerHeight - rect.bottom - pickerGap - 12
+      // Keep both views on the same side, even if the catalog arrives late.
+      const up = above >= menuHeight || above >= below
+      panel.dataset.side = up ? 'above' : 'below'
       Object.assign(panel.style, {
         width: width + 'px',
         left: Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12)) + 'px',
-        maxHeight: Math.min(480, Math.max(0, up ? above : below)) + 'px',
-        top: up ? 'auto' : rect.bottom + 10 + 'px',
-        bottom: up ? window.innerHeight - rect.top + 10 + 'px' : 'auto',
+        maxHeight: Math.min(menuHeight, Math.max(0, up ? above : below)) + 'px',
+        top: up ? 'auto' : rect.bottom + pickerGap + 'px',
+        bottom: up ? window.innerHeight - rect.top + pickerGap + 'px' : 'auto',
       })
     }
 
@@ -399,7 +412,7 @@ window.__ModuleLoader__.load({
             show('effort')
           } },
           h('span', { className: 'dac-name' }, label, key === 'current' && h('small', null, t('useEffort'))),
-          current && icon('check', 20))
+          current && icon('check'))
       }
       return h('section', { className: 'dac-picker' },
         h('style', null, pickerStyles),
@@ -426,7 +439,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dac-effort dac-name', 'aria-live': 'polite' }, effort),
                 h('button', { type: 'button', id: id + '-model', className: 'dac-model', title, disabled,
                   'aria-label': t('chooseModel') + ' · ' + title, 'aria-haspopup': 'listbox', onClick: () => show('models') },
-                  h('span', { className: 'dac-name' }, name), icon('next', 16))),
+                  h('span', { className: 'dac-name' }, name), icon('next', 13))),
               h('button', { type: 'button', className: 'dac-icon', disabled, title: t('resetModel'),
                 'aria-label': t('resetModel'), onClick: () => { reset('summaryModel'); reset('summaryEffort') } }, icon('reset'))),
             h('div', { className: 'dac-rail', style: { '--pos': ratio * 100 + '%' } },
