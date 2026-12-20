@@ -1,5 +1,7 @@
 # dsh-dedicated-autocompressor
 
+**简体中文** · [English](./README.en.md) · [Русский](./README.ru.md) · [Français](./README.fr.md)
+
 DeepSeek Harness 的上下文自动压缩插件。长对话里，Flash 等模型有时会忘记最初的目标，或者把已经改过的要求又捡回来。插件把早期消息整理成可编辑的摘要。遇到摘要里没写的细节，还可以让模型查找原文。希望喜欢在一个窗口里聊天、写作、做项目的朋友，能少花点时间反复交代前情。
 
 > [!WARNING]
