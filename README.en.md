@@ -23,20 +23,9 @@ The plugin supports DSH `>=0.3.0-rc.4 <0.4.0-0`. If you install DSH via npm, mak
 
 If you installed the old `dsh-auto-compressor` package, run `dsh plugin --profile web remove dsh-auto-compressor` first to avoid loading both versions.
 
-### 1. Install Beta 2 from source
+### 1. Install from npm or a plugin index
 
-This README covers `0.1.0-beta.2` on the `main` branch. If you already have the latest source, start with `npm pack` in the repository root.
-
-```sh
-git clone https://github.com/HPchick/dsh-dedicated-autocompressor.git
-cd dsh-dedicated-autocompressor
-npm pack
-dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
-```
-
-### 2. Install from npm or a plugin index
-
-These methods install a published version. Its features may differ from those on `main`. To try the Beta 2 features described here, follow the source installation steps above.
+Run the command below to install or update to the latest release. To install Beta 2 specifically, use `dsh-dedicated-autocompressor@0.1.0-beta.2` as the package name.
 
 ```sh
 dsh plugin --profile web add dsh-dedicated-autocompressor
@@ -46,6 +35,17 @@ Alternatively, enable **Custom plugin indexes** in DSH, open **Plugins → Disco
 
 ```text
 https://raw.githubusercontent.com/HPchick/dsh-dedicated-autocompressor/main/dsh-index.json
+```
+
+### 2. Install Beta 2 from source
+
+If you already have the source for `v0.1.0-beta.2`, start with `npm pack` in the repository root.
+
+```sh
+git clone --branch v0.1.0-beta.2 --depth 1 https://github.com/HPchick/dsh-dedicated-autocompressor.git
+cd dsh-dedicated-autocompressor
+npm pack
+dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
 ```
 
 ### Verify the installation

@@ -23,20 +23,9 @@ DeepSeek Harness 的上下文自动压缩插件。长对话里，Flash 等模型
 
 如果安装过旧包 `dsh-auto-compressor`，先执行 `dsh plugin --profile web remove dsh-auto-compressor`，避免同时加载两个版本。
 
-### 1. 从源码安装 Beta 2
+### 1. 从 npm 或插件索引安装
 
-本 README 对应 `main` 分支的 `0.1.0-beta.2`。已有最新源码的用户可以在仓库根目录从 `npm pack` 开始。
-
-```sh
-git clone https://github.com/HPchick/dsh-dedicated-autocompressor.git
-cd dsh-dedicated-autocompressor
-npm pack
-dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
-```
-
-### 2. 从 npm 或插件索引安装
-
-以下方式安装已发布的版本，功能可能与 `main` 分支不同。想试用本文介绍的 Beta 2 功能，请按上面的源码安装步骤操作。
+运行下面的命令安装或更新到最新版。要指定 Beta 2，请将包名换成 `dsh-dedicated-autocompressor@0.1.0-beta.2`。
 
 ```sh
 dsh plugin --profile web add dsh-dedicated-autocompressor
@@ -46,6 +35,17 @@ dsh plugin --profile web add dsh-dedicated-autocompressor
 
 ```text
 https://raw.githubusercontent.com/HPchick/dsh-dedicated-autocompressor/main/dsh-index.json
+```
+
+### 2. 从源码安装 Beta 2
+
+已有 `v0.1.0-beta.2` 源码的用户可以在仓库根目录从 `npm pack` 开始。
+
+```sh
+git clone --branch v0.1.0-beta.2 --depth 1 https://github.com/HPchick/dsh-dedicated-autocompressor.git
+cd dsh-dedicated-autocompressor
+npm pack
+dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
 ```
 
 ### 确认安装

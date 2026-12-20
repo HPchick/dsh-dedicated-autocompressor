@@ -23,20 +23,9 @@
 
 Если вы устанавливали старый пакет `dsh-auto-compressor`, сначала выполните `dsh plugin --profile web remove dsh-auto-compressor`, чтобы обе версии не загружались одновременно.
 
-### 1. Установка Beta 2 из исходного кода
+### 1. Установка из npm или индекса плагинов
 
-Этот README описывает версию `0.1.0-beta.2` из ветки `main`. Если у вас уже есть свежая копия исходного кода, начните с команды `npm pack` в корне репозитория.
-
-```sh
-git clone https://github.com/HPchick/dsh-dedicated-autocompressor.git
-cd dsh-dedicated-autocompressor
-npm pack
-dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
-```
-
-### 2. Установка из npm или индекса плагинов
-
-Эти способы устанавливают опубликованную версию. По набору функций она может отличаться от ветки `main`. Чтобы попробовать описанные здесь возможности Beta 2, установите плагин из исходного кода по инструкции выше.
+Команда ниже устанавливает последнюю версию плагина или обновляет до неё уже установленную. Чтобы установить именно Beta 2, укажите имя пакета `dsh-dedicated-autocompressor@0.1.0-beta.2`.
 
 ```sh
 dsh plugin --profile web add dsh-dedicated-autocompressor
@@ -46,6 +35,17 @@ dsh plugin --profile web add dsh-dedicated-autocompressor
 
 ```text
 https://raw.githubusercontent.com/HPchick/dsh-dedicated-autocompressor/main/dsh-index.json
+```
+
+### 2. Установка Beta 2 из исходного кода
+
+Если у вас уже есть исходный код версии `v0.1.0-beta.2`, начните с команды `npm pack` в корне репозитория.
+
+```sh
+git clone --branch v0.1.0-beta.2 --depth 1 https://github.com/HPchick/dsh-dedicated-autocompressor.git
+cd dsh-dedicated-autocompressor
+npm pack
+dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
 ```
 
 ### Проверка установки
