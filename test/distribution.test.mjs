@@ -1,14 +1,28 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
 import test from 'node:test'
 import { name as pluginName } from '../src/index.mjs'
+import { requireDSH, skipHost } from './host.mjs'
 
 const read = path => JSON.parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
 const pkg = read('package.json')
 const market = read('dsh-index.json')
-const root = process.env.DSH_ROOT ?? resolve(process.env.APPDATA ?? '.', 'npm/node_modules/@deepseek-ai/dsh')
+
+test('0.4 RCs and stable builds use the new bundle while 0.3 stays on beta.2', { skip: skipHost }, () => {
+  const { satisfies } = requireDSH('semver')
+  const legacy = market.plugins.find(p => p.name === pkg.name).versions.find(v => v.version === '0.1.0-beta.2')
+  for (const version of ['0.4.0-rc.1', '0.4.0-rc.2', '0.4.0', '0.4.1']) {
+    assert.ok(satisfies(version, pkg.engines.dsh), version)
+    assert.ok(!satisfies(version, legacy.engines.dsh), version)
+  }
+  for (const version of ['0.3.0-rc.4', '0.3.0-rc.5', '0.3.0']) {
+    assert.ok(satisfies(version, legacy.engines.dsh), version)
+    assert.ok(!satisfies(version, pkg.engines.dsh), version)
+  }
+  for (const version of ['0.2.2-rc.5', '0.4.0-alpha.3', '0.5.0-rc.1', '0.5.0']) {
+    assert.ok(!satisfies(version, pkg.engines.dsh), version)
+  }
+})
 
 test('plugin discovery and npm metadata agree with the DSH bundle', () => {
   const plugin = market.plugins.find(item => item.name === pkg.name)
@@ -37,9 +51,8 @@ test('plugin discovery and npm metadata agree with the DSH bundle', () => {
   }
 })
 
-test('DSH can resolve the published index to a pinned installation', { skip: !existsSync(resolve(root, 'package.json')) }, () => {
-  const host = createRequire(resolve(root, 'package.json'))
-  const { parseMarketIndex, marketInstallTarget } = host('@deepseek-ai/dsh-plugin-market-index')
+test('DSH can resolve the published index to a pinned installation', { skip: skipHost }, () => {
+  const { parseMarketIndex, marketInstallTarget } = requireDSH('@deepseek-ai/dsh-plugin-market-index')
   const index = parseMarketIndex(market, 'https://raw.githubusercontent.com/HPchick/dsh-dedicated-autocompressor/main/dsh-index.json')
   const [plugin] = index.plugins
   assert.ok(plugin.versions.length)

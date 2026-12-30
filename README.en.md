@@ -4,9 +4,6 @@
 
 Automatic context compression for DeepSeek Harness. In long conversations, models like Flash sometimes lose sight of the original goal or bring back requirements you’ve already changed. This plugin turns earlier messages into summaries you can edit. If a detail is missing, you can ask the model to look up the original wording. The aim is to help you chat, write, or work on a project in one window without having to keep explaining what came before.
 
-> [!WARNING]
-> **This plugin is in early development and testing. Do not use it in production. Only DSH Web is supported for now.**
-
 [Installation](#installation) · [Usage](#usage) · [Settings](#settings) · [Model support](#model-support) · [FAQ](#faq)
 
 ## Features
@@ -19,16 +16,16 @@ Automatic context compression for DeepSeek Harness. In long conversations, model
 
 ## Installation
 
-The plugin supports DSH `>=0.3.0-rc.4 <0.4.0-0`. If you install DSH via npm, make sure your Node.js version also meets DSH’s requirements. For example, DSH `0.3.0-rc.4` requires Node.js `^24.22.3 || >=26.13.1`. Run `node --version` and `dsh --version` to check.
+Version 0.1.0 supports only DSH Web `>=0.4.0-rc.1 <0.5.0-0` and has been tested on both RC1 and RC2. Installing either release of DSH via npm requires Node.js `^24.22.3 || >=26.13.1`. Run `node --version` and `dsh --version` to check your versions.
 
 If you installed the old `dsh-auto-compressor` package, run `dsh plugin --profile web remove dsh-auto-compressor` first to avoid loading both versions.
 
 ### 1. Install from npm or a plugin index
 
-Run the command below to install or update to the latest release. To install Beta 2 specifically, use `dsh-dedicated-autocompressor@0.1.0-beta.2` as the package name.
+On DSH 0.4, run the command below to install or upgrade to 0.1.0. If you’re still using DSH 0.3 (starting with `0.3.0-rc.4`), use `dsh-dedicated-autocompressor@0.1.0-beta.2` instead.
 
 ```sh
-dsh plugin --profile web add dsh-dedicated-autocompressor
+dsh plugin --profile web add dsh-dedicated-autocompressor@0.1.0
 ```
 
 Alternatively, enable **Custom plugin indexes** in DSH, open **Plugins → Discover**, add the URL below, and search for **Auto Compressor**. Check the version before installing.
@@ -37,20 +34,22 @@ Alternatively, enable **Custom plugin indexes** in DSH, open **Plugins → Disco
 https://raw.githubusercontent.com/HPchick/dsh-dedicated-autocompressor/main/dsh-index.json
 ```
 
-### 2. Install Beta 2 from source
+### 2. Install 0.1.0 from source
 
-If you already have the source for `v0.1.0-beta.2`, start with `npm pack` in the repository root.
+If you already have the source for `v0.1.0`, start with `npm pack` in the repository root.
 
 ```sh
-git clone --branch v0.1.0-beta.2 --depth 1 https://github.com/HPchick/dsh-dedicated-autocompressor.git
+git clone --branch v0.1.0 --depth 1 https://github.com/HPchick/dsh-dedicated-autocompressor.git
 cd dsh-dedicated-autocompressor
 npm pack
-dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
+dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0.tgz
 ```
 
 ### Verify the installation
 
 Restart DSH Web and open **Settings → Automatic context compression**. Choose a conversation model and type `/ctx` in the conversation. The command currently reports its status in Chinese.
+
+If you installed via npm, save your settings and click **Check for updates** in the bottom right. DSH automatically installs the latest compatible stable release. Restart DSH Web if prompted.
 
 - **离线分词** (local tokenization) means the plugin can count tokens, trim tool output, and temporarily reread original messages.
 - **仅自动压缩** (automatic compression only) means the plugin relies on DSH’s usage meter to decide when to compress. See [Model support](#model-support) to add a local tokenizer.
@@ -95,7 +94,7 @@ The model can list entries for this conversation, search the extended notes and 
 
 To browse on your own, open **Summary history** at the top right of the conversation. Search for words in a saved title or note. If you need the exact wording of something the notes leave out, ask the model to search the original messages.
 
-**In DSH 0.3.0-rc.4, the built-in Chat mode gives the model access only to web search and web fetch.** You can still manage summary history manually in this mode. Switch to Standard mode to let the model call `recall_context`.
+**In DSH 0.4 RC1 and RC2, the built-in Chat mode gives the model access only to web search and web fetch.** You can still manage summary history manually in this mode. Switch to Standard mode to let the model call `recall_context`.
 
 ## Settings
 
@@ -208,6 +207,7 @@ The built-in summarization guide asks the model to prioritize goals, the latest 
 | --- | --- |
 | `{}` | List available entry IDs and titles |
 | `{"query":"teal"}` | Search for the literal term in extended notes and accessible history |
+| `{"query":"cover teal"}` | Search for the exact phrase first. If there are no matches, return messages or notes that each contain at least two of the words. The `matchedTerms` field lists the words found in each result. |
 | `{"entry":42}` | Read a specific entry. Use the ID returned by the tool. |
 | `{"entry":42,"query":"cover"}` | Search only within the specified entry |
 

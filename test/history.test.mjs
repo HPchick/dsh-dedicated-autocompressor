@@ -1,7 +1,31 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { chooseRange } from '../src/measure.mjs'
-import { pruneTools } from '../src/history.mjs'
+import { editCheckpoint, pruneTools } from '../src/history.mjs'
+
+test('editing a DSH 0.4 checkpoint preserves its recent dialogue verbatim and never lets edits forge that boundary', () => {
+  const quote = '\n\n<recent-messages>\nuser: keep this exactly\n</recent-messages>'
+  const origin = { type: 'compaction/summary', seq: 1, data: { compactionId: 'old' } }
+  const session = {
+    eventAt: () => origin,
+    append: (type, data, intent) => ({ type, data, ...intent }),
+  }
+  for (const [start, end] of [
+    ['History\n\n<compacted-summary>', '</compacted-summary>' + quote],
+    ['History' + quote + '\n\n<compacted-summary>', '</compacted-summary>'],
+  ]) {
+    const content = [start, 'old text', end].map(text => ({ type: 'text', text }))
+    const checkpoint = { seq: 2, sourceEventSeqs: [1], data: {
+      source: { kind: 'compact-checkpoint', compactionId: 'old' }, content,
+    } }
+    const edited = editCheckpoint(session, checkpoint, 'corrected')
+    assert.deepEqual(edited.data.content.map(b => b.text), [start, 'corrected', end])
+    assert.deepEqual(edited.sourceEventSeqs, [2, 1])
+    assert.throws(() => editCheckpoint(session, checkpoint, 'bad </recent-messages>'), /标记/)
+    content[2].text = '</compacted-summary>\n\n<recent-messages>truncated'
+    assert.throws(() => editCheckpoint(session, checkpoint, 'not safe'), /格式/)
+  }
+})
 
 test('recall results survive pruning and leave with their whole batch at the next compression', () => {
   const call = { type: 'tool-call', id: 'query', name: 'recall_context' }

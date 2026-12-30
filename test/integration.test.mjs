@@ -1,18 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as plugin from '../src/index.mjs'
 import { latestCheckpoint } from '../src/history.mjs'
 import { resolveTokenizer } from '../src/tokenizers.mjs'
 import { countRequest } from '../src/measure.mjs'
+import { available, requireDSH, skipHost } from './host.mjs'
 
-const root = process.env.DSH_ROOT ?? resolve(process.env.APPDATA ?? '.', 'npm/node_modules/@deepseek-ai/dsh')
-const available = existsSync(resolve(root, 'package.json'))
-const requireDSH = createRequire(resolve(root, 'package.json'))
+const compaction = available && requireDSH('yaml').parse(readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8'))
+  .find(entry => entry.id === 'compaction-basic').config
 const load = name => import(pathToFileURL(requireDSH.resolve('@deepseek-ai/' + name)))
 const block = text => ({ type: 'text', text })
 
@@ -32,11 +31,21 @@ async function start(t, model, config = {}, options = {}) {
   }
   for (const key of [
     'session-data-persisted', 'session-store', 'session-projection', 'llm', 'system-prompt',
-    'tools', 'tool-registry-native', 'agent', 'agent-loop', 'token-meter', 'commands',
+    'tools', options.ptc ? 'tool-registry-ptc' : 'tool-registry-native', 'agent', 'agent-loop', 'token-meter', 'commands',
     'compaction-tool-result-pruner', 'compaction-basic',
   ]) {
     const mod = await load('dsh-' + key)
-    await ctx.plugin(mod.default ?? mod, key === 'compaction-basic' ? { auto: false } : {})
+    if (key === 'tool-registry-ptc') {
+      const { PtcRuntime } = await load('dsh-ptc-runtime')
+      // Only the generated SDK is under test. Never execute a program.
+      await ctx.plugin(class OfflineRuntime extends PtcRuntime {
+        get language() { return 'typescript' }
+        async run() { assert.fail('unexpected program execution') }
+      })
+    }
+    const settings = key === 'compaction-basic' ? { ...compaction }
+      : key === 'tool-registry-native' && options.allow ? { allow: options.allow } : {}
+    await ctx.plugin(mod.default ?? mod, settings)
   }
   const calls = []
   class Fake extends LlmAdapter {
@@ -45,13 +54,18 @@ async function start(t, model, config = {}, options = {}) {
     }
     async resolveModel(provider, id) {
       const reasoning = options.catalog?.[provider]?.[id]
-      return { provider, id, name: id, context: { contextWindow: options.window ?? 8192 }, defaultMaxTokens: options.output ?? 256, reasoning }
+      const contextWindow = options.windows?.[id] ?? options.window ?? 8192
+      return { provider, id, name: id, context: { contextWindow }, defaultMaxTokens: options.output ?? 256, reasoning }
     }
     async *stream(req) {
       calls.push(req)
-      if (this.fail && !req.purpose) {
-        this.fail = false
-        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'simulated' } } }
+      if (!req.purpose && this.finishes?.length) {
+        const reason = this.finishes.shift()
+        if (reason.kind === 'max-tokens') {
+          yield { type: 'block-start', index: 0, blockType: 'text' }
+          yield { type: 'block-end', index: 0, block: block('keep this answer') }
+        }
+        yield { type: 'finish', reason }
         return
       }
       if (!req.purpose && this.toolCalls?.length) {
@@ -99,9 +113,25 @@ async function start(t, model, config = {}, options = {}) {
   return { ctx, agent, calls, send, command, adapter, errors, live, snapshot, frames, fiber }
 }
 
-const run = (title, fn) => test(title, { skip: !available && 'Set DSH_ROOT to run DSH integration tests' }, fn)
+const run = (title, fn) => test(title, { skip: skipHost }, fn)
 const thinking = { efforts: ['off', 'low', 'high', 'max'].map(id => ({ id, name: id })), defaultEffort: 'low' }
 const compact = (ctx, agent) => ctx.compaction.compactNow(agent, new AbortController().signal)
+run('0.4 Chat allowlist hides recall while standard mode exposes exactly one tool', async t => {
+  for (const allow of [['web_search', 'web_fetch'], undefined]) {
+    const { send, calls } = await start(t, 'deepseek-flash', {}, { allow })
+    await send('first')
+    await send('next')
+    for (const call of calls) {
+      assert.equal((call.tools ?? []).filter(tool => tool.name === 'recall_context').length, allow ? 0 : 1)
+    }
+  }
+})
+run('0.4 PTC publishes recall through its SDK without a second root tool', async t => {
+  const { send, calls } = await start(t, 'deepseek-flash', {}, { ptc: true, window: 65536 })
+  await send('catalog')
+  assert.deepEqual(calls[0].tools.map(t => t.name), ['run_code'])
+  assert.match(JSON.stringify(calls[0].messages), /tools\.recall_context/)
+})
 run('plain summaries still have readable history and truncated notes stay out of the prompt', async t => {
   const main = '请继续处理文档。' + '保留版式。'.repeat(24)
   const options = { summary: main, window: 65536 }
@@ -144,6 +174,55 @@ if (process.env.DAC_RECALL_SAMPLE) run('offline DSH replay of an opt-in Markdown
   assert.ok(result?.includes(marker))
   assert.ok(tokenizer.count(result) <= 4096)
   t.diagnostic(JSON.stringify({ batches, compressions, retained: snapshot().dacRecall.length, recallTokens: tokenizer.count(result) }))
+})
+run('recall handles model keyword lists without mixing messages or diluting a literal hit', async t => {
+  const { ctx, agent, send, adapter, calls } = await start(t, 'deepseek-v4-pro', {}, { window: 65536 })
+  await send('航线上的青雀号正在核实航速。' + '早期记录。'.repeat(20))
+  await send('青雀号的夜航记录已更新，航速降至三节。' + '航海日志。'.repeat(20))
+  await send('孤立甲只在这条出现。' + '原文。'.repeat(20))
+  await send('孤立乙是另一条。' + '资料。'.repeat(20))
+  await send('精确 短语在同一行。' + '补充。'.repeat(24))
+  await send('精确和短语在这一行分开。' + '再补充。'.repeat(24))
+  await compact(ctx, agent)
+  async function read(args) {
+    adapter.toolCalls = [args]
+    await send('核对')
+    return JSON.parse(calls.at(-1).messages.findLast(m => m.role === 'tool').content[0].text)
+  }
+  const results = await read({ query: '青雀号 航速 夜航' })
+  assert.equal(results.hits.length, 2)
+  assert.deepEqual(results.hits[0].matchedTerms, ['青雀号', '航速', '夜航'])
+  assert.match(results.hits[0].text, /三节/)
+  assert.deepEqual(results.hits[1].matchedTerms, ['青雀号', '航速'])
+  assert.deepEqual((await read({ query: '孤立甲 孤立乙' })).hits, [])
+  assert.deepEqual((await read({ query: '孤立乙 孤立乙' })).hits, [])
+  const literal = await read({ query: '精确 短语' })
+  assert.equal(literal.hits.length, 1)
+  assert.equal(literal.hits[0].matchedTerms, undefined)
+  assert.match(literal.hits[0].text, /同一行/)
+})
+run('a keyword focus cursor preserves Unicode and stays in the requested checkpoint', async t => {
+  const { ctx, agent, send, adapter, calls, snapshot } = await start(t, 'deepseek-v4-pro', {}, { window: 65536 })
+  await send('别处有精确短语：小舟 灯塔。' + '旧记录。'.repeat(240))
+  await compact(ctx, agent)
+  const logged = '波浪。'.repeat(3500) + '🌊' + '水'.repeat(119) + '小舟在灯塔前抛锚。'
+  await send(logged)
+  await compact(ctx, agent)
+  const args = { entry: snapshot().dacRecall[0].seq, query: '小舟 灯塔' }
+  async function read(query) {
+    adapter.toolCalls = [query]
+    await send('查找')
+    const result = calls.at(-1).messages.findLast(m => m.role === 'tool').content[0].text
+    assert.ok(resolveTokenizer('local', 'deepseek-v4-pro').count(result) <= 4096)
+    return JSON.parse(result).hits[0]
+  }
+  const first = await read(args)
+  assert.ok(first.partial && first.focus)
+  const near = await read({ ...args, cursor: first.focus })
+  assert.equal(near.entry, args.entry)
+  assert.deepEqual(near.matchedTerms, ['小舟', '灯塔'])
+  assert.ok(near.text.isWellFormed())
+  assert.match(near.text, /小舟在灯塔前抛锚/)
 })
 run('common hits show their distribution and can be narrowed by checkpoint and match offset', async t => {
   const { ctx, agent, send, adapter, calls } = await start(t, 'deepseek-v4-pro', {}, { window: 65536 })
@@ -197,7 +276,7 @@ run('restarting the plugin restores this window while a DSH fork cannot look up 
   await ctx.plugin(plugin, {})
   assert.deepEqual(snapshot().dacRecall, original)
   const data = await agent.session.readonlyView().fork('fork-test', { at: agent.session.seq - 1 })
-  const child = await ctx.agents.createFromData(data, { mode: 'create', agentOptions: { provider: 'local', model: 'deepseek-flash' } })
+  const child = await ctx.agents.createFromData(data, { agentOptions: { provider: 'local', model: 'deepseek-flash' } })
   t.after(() => child.dispose())
   assert.deepEqual(ctx.sessionProjections.getProjections(child.agent.session).values.dacRecall, [])
   const { createUserMessage } = await load('dsh-llm')
@@ -379,7 +458,9 @@ run('/ctx compares the matching DeepSeek request with the settled DSH receipt', 
   assert.match(text, /工具定义 \d+ · 工具调用 0 · 工具结果 0 · 保留推理 0/)
 })
 run('V4 Pro and high reasoning are the summary defaults, leaving the conversation unchanged', async t => {
-  const { calls, send, agent } = await start(t, 'deepseek-flash', { threshold: 1000 }, {
+  // Keep the first turn and the second turn individually below the trigger,
+  // including the 0.4 system, tool and checkpoint wrappers.
+  const { calls, send, agent } = await start(t, 'deepseek-flash', { threshold: 1200 }, {
     catalog: { local: { 'deepseek-v4-pro': thinking, 'deepseek-flash': thinking } },
   })
   await send('上下文\n'.repeat(370))
@@ -414,6 +495,17 @@ run('manual compaction follows off and returns to the conversation default when 
   agent.model.select(route)
   await compact(ctx, agent)
   assert.deepEqual(calls.filter(r => r.purpose === 'compaction').map(r => r.reasoningEffort), ['off', 'low'])
+})
+run('a smaller summary model must fit the guided request before any history is sent', async t => {
+  const { ctx, calls, send, agent } = await start(t, 'plain', { summaryModel: 'gateway/writer' }, {
+    window: 1048576, windows: { writer: 4096 }, catalog: { gateway: { writer: thinking } },
+  })
+  const original = 'important source '.repeat(1200)
+  await send(original)
+  await assert.rejects(compact(ctx, agent), /writer|summary/)
+  assert.equal(calls.length, 1)
+  assert.equal(latestCheckpoint(agent.session), undefined)
+  assert.equal(agent.session.deriveMessages().at(-2).content[0].text, original)
 })
 run('an explicitly selected provider and effort apply only to compaction', async t => {
   const { calls, send } = await start(t, 'plain', { threshold: 1000, summaryModel: 'gateway/org/other', summaryEffort: 'max' },
@@ -487,12 +579,36 @@ run('oversize L1 input never reaches the model and remains queued', async t => {
   assert.equal(agent.inbox.nextTurn.length, 1)
   assert.match(errors[0].message, /安全窗口/)
 })
+const overflowReason = { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'simulated' } }
 run('provider overflow gets only one retry after durable progress', async t => {
   const { send, calls, adapter } = await start(t, 'unknown')
   await send('a'.repeat(2000))
-  adapter.fail = true
+  adapter.finishes = [overflowReason]
   await send('b'.repeat(1000))
   assert.deepEqual(calls.map(r => r.purpose ?? 'main'), ['main', 'main', 'compaction', 'main'])
+  assert.equal(calls[3].messages.at(-1).content[0].text, 'b'.repeat(1000))
+  assert.doesNotMatch(JSON.stringify(calls[3].messages), /<recent-messages>|a{20}/)
+})
+run('0.4 request-finish preserves stopped output and never resends a cancellation', async t => {
+  const { send, calls, adapter, agent } = await start(t, 'unknown', {}, { window: 8192, output: 7000 })
+  await send('a'.repeat(1000))
+  adapter.finishes = [{ kind: 'max-tokens' }, { kind: 'aborted', failure: { code: 'ABORTED', message: 'cancel' } }]
+  await send('continue')
+  assert.ok(calls[1].maxTokens < 7000)
+  assert.equal(agent.session.deriveMessages().at(-1).content[0].text, 'keep this answer')
+  await send('cancel this', true)
+  assert.deepEqual(calls.map(r => r.purpose ?? 'main'), ['main', 'main', 'main'])
+})
+run('an overflow with no replacement or a second refusal ends without an extra resend', async t => {
+  for (const history of [false, true]) {
+    const { send, calls, adapter, errors } = await start(t, 'unknown')
+    if (history) await send('old'.repeat(650))
+    adapter.finishes = [overflowReason, overflowReason]
+    await send('verbatim input', true)
+    assert.equal(errors.at(-1)?.code, 'CONTEXT_WINDOW_EXCEEDED')
+    assert.deepEqual(calls.map(r => r.purpose ?? 'main'), history
+      ? ['main', 'main', 'compaction', 'main'] : ['main'])
+  }
 })
 run('a route switch clears L1-only capabilities and a temporary output limit', async t => {
   const { send, calls, command, agent } = await start(t, 'deepseek-flash', {}, { window: 4096, output: 3500 })
@@ -501,7 +617,9 @@ run('a route switch clears L1-only capabilities and a temporary output limit', a
   agent.model.select({ provider: 'local', model: 'unknown' })
   assert.match((await command('/ctx')).text, /仅自动压缩/)
   await send('hi')
-  assert.ok(calls.at(-1).maxTokens === undefined || calls.at(-1).maxTokens === 3500)
+  // 0.4 fits output again just before dispatch, without changing the header.
+  assert.equal(agent.session.requestHeader().config.maxTokens, 3500)
+  assert.ok(calls.at(-1).maxTokens > calls[0].maxTokens && calls.at(-1).maxTokens <= 3500)
   assert.equal(calls.at(-1).model, 'unknown')
 })
 run('a 384k local input cap preserves the full 256k output on a 1M route', async t => {
@@ -554,16 +672,24 @@ run('an oversized native request stays queued when the remaining window cannot c
 // reply and second turn add six tokens before the new prompt's text.
 const fill = n => '上下文\n'.repeat(Math.floor(n / 2)) + (n % 2 ? '你好' : '')
 const wireSize = req => countRequest(resolveTokenizer('local', 'deepseek-v4-pro'), req.messages, req.tools).total
-async function nearLimit(t, input, reply = 'OK') {
+async function nearLimit(t, input, reply = 'OK', earlier = 1024) {
   const options = { window: 1048576, output: 256000, observe: true }
   const fixture = await start(t, 'deepseek-v4-pro', {}, options)
-  await fixture.send(fill(200))
+  await fixture.send(fill(earlier))
   options.reply = reply
   const prompt = fill(input - wireSize(fixture.calls[0]) - 6)
   await fixture.send(prompt)
   options.reply = 'OK'
   return { ...fixture, prompt }
 }
+
+run('a tiny prefix cannot pay for a 0.4 checkpoint and must not block a large new input', async t => {
+  const { calls, prompt, snapshot } = await nearLimit(t, 258000, 'OK', 200)
+  assert.deepEqual(calls.map(c => c.purpose ?? 'main'), ['main', 'main', 'compaction'])
+  assert.equal(calls[1].messages.at(-1).content[0].text, prompt)
+  assert.equal(calls[1].maxTokens, 256000)
+  assert.ok(snapshot().contextPressure.projectedTokens < 258000)
+})
 
 for (const input of [257999, 258000]) {
   run('DeepSeek V4 Pro checks ' + input + ' before dispatch and again after the reply', async t => {

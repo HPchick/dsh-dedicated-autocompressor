@@ -32,7 +32,8 @@ async function compactHistory(ctx, agent, signal, { tokenizer, options, threshol
   }
   for (let i = 0; i < 2 && stats.total >= threshold; i++) {
     const retain = i === 0 ? Math.floor(threshold * 0.16) : 0
-    const range = chooseRange(session, stats.nodes, retain, hasNewInput)
+    const nativeCosts = new Map(ctx.tokenMeter.measure(session).nodes.map(node => [node.seq, node.tokens]))
+    const range = chooseRange(session, stats.nodes, retain, hasNewInput, nativeCosts)
     if (!range) break
     const before = stats.total
     await ctx.compaction.compactRegion(range.start, range.end, agent, signal)
@@ -267,19 +268,33 @@ export async function apply(ctx, config = {}) {
     })()
   }, { prepend: true })
 
-  ctx.on('agent/request-error', async ({ agent, signal, failure }, next) => {
+  // DSH 0.4 dispatches this for *every* attempt. Retrying a normal finish
+  // would discard the answer, including text stopped at an output limit.
+  ctx.on('agent/request-finish', async ({ agent, signal, reason, config }, next) => {
+    if (signal.aborted || (reason.kind !== 'error' && reason.kind !== 'aborted')
+      || reason.failure.code !== overflow) return next()
     const state = stateOf(agent)
     const step = state.step
-    if (signal.aborted || failure.code !== overflow || !step || step.retried) return next()
+    if (!step || step.retried || step.route !== routeKey(config)) return next()
     step.retried = true
+    const generation = agent.session.surface.replaceGeneration
     if (step.recall) {
       restore(agent)
       step.recall = false
-      return { kind: 'retry' }
+      step.budget = plan(step.info, true, false, settings(), agent.options.maxTokens)
+    } else {
+      try {
+        await ctx.compaction.compactIfNeeded(agent, 'context-overflow', signal)
+      } catch (error) {
+        // A tool prune may already have committed. Otherwise keep the
+        // original provider error and never resend the same oversized input.
+        signal.throwIfAborted()
+        ctx.logger.warn('上下文溢出后的压缩失败。', error)
+      }
     }
-    const generation = agent.session.surface.replaceGeneration
-    await ctx.compaction.compactIfNeeded(agent, 'context-overflow', signal)
-    return agent.session.surface.replaceGeneration > generation && !signal.aborted ? { kind: 'retry' } : next()
+    if (signal.aborted || agent.session.surface.replaceGeneration <= generation) return next()
+    step.total = measureStep(ctx, agent.session, config, [], step.tokenizer).total
+    return { kind: 'retry' }
   })
   ctx.on('agent/status', ({ agent, status }) => {
     if (status !== 'idle') return

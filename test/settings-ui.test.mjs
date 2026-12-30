@@ -1,12 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { stripTypeScriptTypes } from 'node:module'
 import vm from 'node:vm'
-
-const formPath = resolve(process.env.DSH_ROOT ?? resolve(process.env.APPDATA ?? '.', 'npm/node_modules/@deepseek-ai/dsh'),
-  'node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/settings-form/form-model.ts')
+import { requireDSH, skipHost } from './host.mjs'
 
 test('chat summaries keep their location across edits, recall and history replay', () => {
   let registration, definition
@@ -18,12 +16,14 @@ test('chat summaries keep their location across edits, recall and history replay
     SettingsFormModel: class { bind() {} },
   }))
   mod.apply({
+    inject() {},
     effect() {}, locale: { bind() {} }, slots: { inject() {} }, configForms: { get() {} },
     uiConversation: { events: { register(item) { definition = item } } },
   })
   const checkpoint = (seq, text, recall = false) => ({ event: { type: 'user/message', seq, data: {
     source: { kind: 'compact-checkpoint', compactionId: 'a' },
-    content: (recall ? [text] : ['prefix<compacted-summary>', text, '</compacted-summary>'])
+    content: (recall ? [text] : ['prefix<compacted-summary>', text, '</compacted-summary>' +
+      (seq === 3 ? '' : '\n\n<recent-messages>\nquoted dialogue\n</recent-messages>')])
       .map(text => ({ type: 'text', text })),
   } } })
   const matches = [
@@ -54,7 +54,10 @@ test('the history button uses the current session for reads and edits', async ()
     useRef: () => ({ current: null }), useState: initial => [initial, () => {}], useEffect: () => {},
     createElement: (type, props, ...children) => ({ type, props, children }),
   }))
+  assert.ok(mod.inject.includes('remote:commands'))
+  assert.ok(mod.inject.includes('remote:models'))
   mod.apply({
+    inject() {},
     effect: cb => cb(), locale: { register: (_, data) => { labels = data.zh }, bind: () => key => labels[key] },
     configForms: { get() {}, whileServed() {} }, uiConversation: { events: { register() {} } },
     remote: { commands: { execute: async (...args) => { request = args; return { ok: true, value: {} } } } },
@@ -72,7 +75,9 @@ test('the history button uses the current session for reads and edits', async ()
 })
 
 // Exercise DSH's shipped form model, replacing only its in-browser snapshot store.
-test('native settings card stages edits and saves one revision-fenced patch', { skip: !existsSync(formPath) }, async () => {
+async function settingsPage(pluginManager, window = {}) {
+  const formPath = resolve(dirname(requireDSH.resolve('@deepseek-ai/dsh-client-ui-primitives')),
+    '../src/client/settings-form/form-model.ts')
   const source = readFileSync(formPath, 'utf8').replace(/^import .*createSnapshotStore.*$/m,
     'const createSnapshotStore = value => ({ getSnapshot: () => value, set: next => { value = next } })')
   // Node's strip-only TS support requires an explicit constructor assignment.
@@ -87,13 +92,13 @@ test('native settings card stages edits and saves one revision-fenced patch', { 
     getSnapshot: () => ({ revision: 6, status: 'ready', writable: true, value: { threshold: 258000 }, user: { threshold: 258000 } }),
     mutate: async (ops, revision) => { writes.push({ ops, revision }); return true },
   }
-  vm.runInNewContext(readFileSync(new URL('../src/settings-ui.client.js', import.meta.url), 'utf8'), {
-    window: { __ModuleLoader__: { load: item => { registration = item } } },
-  })
+  window.__ModuleLoader__ = { load: item => { registration = item } }
+  vm.runInNewContext(readFileSync(new URL('../src/settings-ui.client.js', import.meta.url), 'utf8'), { window })
   assert.equal(registration.id, id)
   let open = false
   const mod = registration.factory(key => key === 'react' ? {
     useRef: () => ({ current: null }),
+    useSyncExternalStore: (_, get) => get(),
     useState: initial => initial === false ? [open, next => { open = next }] : [{ groups: [{ id: 'local', name: 'Local', models: [
       { id: 'demo', name: 'Demo', reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }], defaultEffort: 'medium' } },
       { id: 'fixed', name: 'Fixed' },
@@ -103,6 +108,11 @@ test('native settings card stages edits and saves one revision-fenced patch', { 
   } : primitives)
   const t = key => labels[key]
   mod.apply({
+    inject: (keys, mount) => {
+      if (pluginManager && keys.includes('remote:pluginManager')) {
+        mount({ remote: { pluginManager }, remoteAccess: { whenAccess: (_, run) => run() }, effect: run => run() })
+      }
+    },
     uiConversation: { events: { register() {} } },
     effect: run => run(),
     locale: { register: (_, locales) => { labels = locales.zh }, bind: () => t },
@@ -113,7 +123,115 @@ test('native settings card stages edits and saves one revision-fenced patch', { 
   assert.equal(entry.label(), '上下文自动压缩')
   const face = entry.inject()
   const state = () => face.hooks.compressor.getSnapshot()
-  const card = render({ ...face, t, useCompressor: state })
+  const view = () => render({ ...face, t, useCompressor: state })
+  return { view, face, state, id, writes, labels }
+}
+
+test('checking for updates installs only this plugin’s newest compatible stable bundle', { skip: skipHost }, async () => {
+  const requests = []
+  const { view, id } = await settingsPage({
+    async listVersions(name) {
+      requests.push(name)
+      const candidate = { bundle: true, prerelease: false }
+      return { ok: true, value: { status: 'listed', installed: '0.1.0', registry: 'https://registry.npmjs.org/', versions: [
+        { ...candidate, version: '1.1.0-beta.1', prerelease: true },
+        { ...candidate, version: '1.0.0', incompatible: { runtimeVersion: '0.4.0-rc.2' } },
+        { ...candidate, version: '0.9.0', deprecated: 'obsolete' },
+        { ...candidate, version: '0.8.0', bundle: false },
+        { ...candidate, version: '0.1.2' }, { ...candidate, version: '0.1.1' },
+      ] } }
+    },
+    async updateBundle(name, version, options) {
+      requests.push([name, version, options.registry, options.approvedBuilds])
+      return { ok: true, value: { step: 'install', to: version, result: { application: 'restart-required', changed: true } } }
+    },
+  })
+  const footer = () => view().children.at(-1)
+  const button = () => footer().children.find(item => item?.type === 'button')
+  assert.deepEqual(requests, [])
+  assert.equal(button()?.children[0], '检查更新')
+  await button().props.onClick()
+  assert.deepEqual(requests, [id, [id, '0.1.2', 'https://registry.npmjs.org/', undefined]])
+  const status = footer().children.find(item => item?.props?.role === 'status')
+  assert.match(status.children.join(''), /0\.1\.2/)
+  assert.match(status.children.join(''), /重启/)
+})
+
+test('a pending version check never replaces unsaved settings or starts a second update', { skip: skipHost }, async () => {
+  let resolve, checks = 0, installs = 0
+  const pending = new Promise(done => { resolve = done })
+  const { view, face } = await settingsPage({
+    listVersions() { checks++; return pending },
+    updateBundle() { installs++ },
+  })
+  const button = () => view().children.at(-1).children.find(item => item?.type === 'button')
+  const click = button().props.onClick
+  const reading = click()
+  assert.ok(button().props.disabled)
+  const repeat = click()
+  face.edit('threshold', '64000')
+  resolve({ ok: true, value: { status: 'listed', versions: [{ version: '0.1.1', bundle: true, prerelease: false }] } })
+  await Promise.all([reading, repeat])
+  assert.equal(checks, 1)
+  assert.equal(installs, 0)
+  assert.ok(button().props.disabled)
+  face.discard()
+  assert.equal(button().props.disabled, false)
+})
+
+test('update feedback distinguishes current, local, offline and failed installations', { skip: skipHost }, async () => {
+  let installs = 0
+  const answers = [
+    { status: 'listed', installed: '0.1.0', versions: [] },
+    { status: 'refused', problem: 'not-updatable' },
+    { status: 'refused', problem: 'network' },
+    { status: 'listed', installed: '0.1.0', versions: [{ version: '0.1.1', bundle: true, prerelease: false }] },
+  ]
+  const { view } = await settingsPage({
+    async listVersions() { return { ok: true, value: answers.shift() } },
+    async updateBundle() {
+      installs++
+      return { ok: true, value: { step: 'install', result: { application: 'failed' }, restore: { application: 'applied' } } }
+    },
+  })
+  async function check() {
+    const row = () => view().children.at(-1).children
+    await row().find(item => item.type === 'button').props.onClick()
+    return row().find(item => item.props.role === 'status').children.join('')
+  }
+  assert.match(await check(), /最新兼容版本 0\.1\.0/)
+  assert.match(await check(), /npm/)
+  assert.match(await check(), /检查失败/)
+  assert.match(await check(), /已恢复/)
+  assert.equal(installs, 1)
+})
+
+test('the reloaded settings page shows the result of its own hot update only in this tab', { skip: skipHost }, async () => {
+  const tab = {}
+  let finish
+  const manager = {
+    async listVersions() {
+      return { ok: true, value: { status: 'listed', versions: [{ version: '0.1.1', bundle: true, prerelease: false }] } }
+    },
+    updateBundle() { return new Promise(resolve => { finish = resolve }) },
+  }
+  const first = await settingsPage(manager, tab)
+  const action = first.view().children.at(-1).children.find(item => item.type === 'button').props.onClick()
+  await new Promise(setImmediate)
+  const replacement = await settingsPage(manager, tab)
+  const button = page => page.view().children.at(-1).children.find(item => item.type === 'button')
+  const status = page => page.view().children.at(-1).children.find(item => item.props.role === 'status').children.join('')
+  assert.equal(button(replacement).props.disabled, true)
+  finish({ ok: true, value: { step: 'install', result: { application: 'applied', changed: true } } })
+  await action
+  assert.equal(button(replacement).props.disabled, false)
+  assert.equal(status(replacement), '已更新至 0.1.1')
+  assert.equal(status(await settingsPage(manager)), '')
+})
+
+test('native settings card stages edits and saves one revision-fenced patch', { skip: skipHost }, async () => {
+  const { view, face, state, id, writes, labels } = await settingsPage()
+  const card = view()
   const [intro, , threshold, undo, tool, advanced] = card.children
   function find(node, match) {
     if (node?.props && match(node.props)) return node.props
@@ -122,7 +240,7 @@ test('native settings card stages edits and saves one revision-fenced patch', { 
       if (result) return result
     }
   }
-  const field = key => find(render({ ...face, t, useCompressor: state }), p => p.id === id + '-' + key)
+  const field = key => find(view(), p => p.id === id + '-' + key)
   const slider = () => field('effort')
   assert.equal(field('trigger')['aria-expanded'], false)
   assert.equal(slider(), undefined)
@@ -132,7 +250,7 @@ test('native settings card stages edits and saves one revision-fenced patch', { 
   assert.equal(model['aria-haspopup'], 'listbox')
   assert.equal(slider().value, 2)
   assert.equal(slider().type, 'range')
-  const picker = render({ ...face, t, useCompressor: state }).children[1]
+  const picker = view().children[1]
   assert.equal(find(picker, p => p.className === 'dac-ring'), undefined)
   function buttons(node) {
     return node?.type === 'button' ? [node.props] : node?.children?.flatMap(buttons) ?? []
@@ -146,7 +264,7 @@ test('native settings card stages edits and saves one revision-fenced patch', { 
   assert.equal(state().summaryEffort.text, 'max')
   slider().onChange({ target: { value: '1' } })
   assert.equal(state().summaryEffort.text, 'low')
-  const options = () => buttons(render({ ...face, t, useCompressor: state }).children[1])
+  const options = () => buttons(view().children[1])
     .filter(p => p.role === 'option')
   function choose(value) {
     field('model').onClick()

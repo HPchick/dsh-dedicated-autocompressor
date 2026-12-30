@@ -4,9 +4,6 @@
 
 DeepSeek Harness 的上下文自动压缩插件。长对话里，Flash 等模型有时会忘记最初的目标，或者把已经改过的要求又捡回来。插件把早期消息整理成可编辑的摘要。遇到摘要里没写的细节，还可以让模型查找原文。希望喜欢在一个窗口里聊天、写作、做项目的朋友，能少花点时间反复交代前情。
 
-> [!WARNING]
-> **本插件正在早期开发测试中，不要用于生产环境。目前仅支持 DSH Web。**
-
 [安装](#安装) · [使用](#使用) · [设置](#设置) · [模型支持](#模型支持) · [常见问题](#常见问题)
 
 ## 功能
@@ -19,16 +16,16 @@ DeepSeek Harness 的上下文自动压缩插件。长对话里，Flash 等模型
 
 ## 安装
 
-插件适用于 DSH `>=0.3.0-rc.4 <0.4.0-0`。通过 npm 安装 DSH 时，请同时满足 DSH 的 Node.js 要求。以 `0.3.0-rc.4` 为例，需要 Node.js `^24.22.3 || >=26.13.1`。可以运行 `node --version` 和 `dsh --version` 核对版本。
+0.1.0 仅支持 DSH Web `>=0.4.0-rc.1 <0.5.0-0`，已在 rc1 和 rc2 上验证。通过 npm 安装这两个版本的 DSH 时，需要 Node.js `^24.22.3 || >=26.13.1`。运行 `node --version` 和 `dsh --version` 即可核对。
 
 如果安装过旧包 `dsh-auto-compressor`，先执行 `dsh plugin --profile web remove dsh-auto-compressor`，避免同时加载两个版本。
 
 ### 1. 从 npm 或插件索引安装
 
-运行下面的命令安装或更新到最新版。要指定 Beta 2，请将包名换成 `dsh-dedicated-autocompressor@0.1.0-beta.2`。
+在 DSH 0.4 上，运行下面的命令安装或更新到 0.1.0。仍在使用 DSH 0.3（从 `0.3.0-rc.4` 起）时，请改用 `dsh-dedicated-autocompressor@0.1.0-beta.2`。
 
 ```sh
-dsh plugin --profile web add dsh-dedicated-autocompressor
+dsh plugin --profile web add dsh-dedicated-autocompressor@0.1.0
 ```
 
 也可以在 DSH 中启用「自定义插件索引」，进入「插件 → 发现」，添加下面的地址，搜索「上下文自动压缩」。安装前请确认插件版本。
@@ -37,20 +34,22 @@ dsh plugin --profile web add dsh-dedicated-autocompressor
 https://raw.githubusercontent.com/HPchick/dsh-dedicated-autocompressor/main/dsh-index.json
 ```
 
-### 2. 从源码安装 Beta 2
+### 2. 从源码安装 0.1.0
 
-已有 `v0.1.0-beta.2` 源码的用户可以在仓库根目录从 `npm pack` 开始。
+已有 `v0.1.0` 源码的用户可以在仓库根目录从 `npm pack` 开始。
 
 ```sh
-git clone --branch v0.1.0-beta.2 --depth 1 https://github.com/HPchick/dsh-dedicated-autocompressor.git
+git clone --branch v0.1.0 --depth 1 https://github.com/HPchick/dsh-dedicated-autocompressor.git
 cd dsh-dedicated-autocompressor
 npm pack
-dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
+dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0.tgz
 ```
 
 ### 确认安装
 
 重启 DSH Web，打开「设置 → 上下文自动压缩」。选择对话模型后，在会话中输入 `/ctx`。
+
+通过 npm 安装后，点击设置页右下角的「检查更新」，DSH 会自动安装兼容的最新正式版。请先保存设置，如有重启提示，重启 DSH Web 即可。
 
 - 显示「离线分词」时，可以使用插件计数、工具输出裁剪和临时重读。
 - 显示「仅自动压缩」时，插件使用 DSH 的计量结果判断何时压缩。可在[模型支持](#模型支持)中查看如何添加本地分词器。
@@ -95,7 +94,7 @@ dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
 
 如果你只想自己查看，点击会话右上角的「历史摘要」，输入标题或摘要里的关键词。这里搜索的是已保存的标题和扩展摘要。需要查找摘要里没有写下的原话时，可以让模型查原文。
 
-**DSH 0.3.0-rc.4 自带的聊天模式只向模型开放网页搜索和网页抓取工具。** 在这个模式里仍可手动管理历史摘要。需要模型主动调用 `recall_context` 时，请使用标准模式。
+**DSH 0.4 的 rc1 和 rc2 中，内置聊天模式只向模型开放网页搜索和网页抓取工具。** 在这个模式里仍可手动管理历史摘要。需要模型主动调用 `recall_context` 时，请使用标准模式。
 
 ## 设置
 
@@ -208,6 +207,7 @@ dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
 | --- | --- |
 | `{}` | 列出可用条目的编号和标题 |
 | `{"query":"蓝绿色"}` | 在扩展摘要和可访问的历史文本中按字面查找 |
+| `{"query":"封面 蓝绿色"}` | 优先查找完整短语。没找到时，列出同一条消息或笔记中至少命中两个关键词的结果，并在 `matchedTerms` 中标出命中的词 |
 | `{"entry":42}` | 读取索引中指定的条目。编号以实际返回结果为准 |
 | `{"entry":42,"query":"封面"}` | 只在指定条目中查找 |
 

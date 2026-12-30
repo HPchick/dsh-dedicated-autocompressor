@@ -60,6 +60,14 @@ export function checkRequest(ctx, session, tokenizer, req) {
   return stats
 }
 
+// The summary writer may have a different tokenizer and window. Its input
+// includes the final instruction and guide, never the conversation's receipt.
+export function summaryInput(ctx, tokenizer, req) {
+  if (tokenizer) return countRequest(tokenizer, req.messages, req.tools, ctx.tokenMeter, requestOptions(ctx, req)).total
+  const tools = req.tools?.length ? Math.ceil(JSON.stringify(req.tools).length / 4) + 4 : 0
+  return req.messages.reduce((n, message) => n + ctx.tokenMeter.estimateMessage(message), tools)
+}
+
 // Message objects in the DSH surface are immutable. Never retain the transcript
 // after DSH has released it, and never reuse counts across tokenizers.
 const caches = new WeakMap()
@@ -164,15 +172,17 @@ export function measureStep(ctx, session, selection, pending, tokenizer, initial
 
 // Keep a recent tail and the initial system message. Only end a prefix after
 // all its tool calls have answers. DSH revalidates the range on commit.
-export function chooseRange(session, nodes, retain, hasNewInput) {
+export function chooseRange(session, nodes, retain, hasNewInput, nativeCosts) {
   let first = 0
   if (nodes.length && session.eventAt(nodes[0].seq).type === 'system/message') first++
   let tail = nodes.reduce((sum, node, i) => sum + (i < first ? 0 : node.tokens), 0)
   let open = 0
+  let prefixCost = 0
   let recallBatch = false
   let best, smallest
   for (let i = first; i < nodes.length; i++) {
     const { seq, tokens } = nodes[i]
+    if (nativeCosts) prefixCost += nativeCosts.get(seq) ?? 0
     const event = session.eventAt(seq)
     if (event.type === 'assistant/message') {
       for (const block of event.data.message.content) {
@@ -185,6 +195,9 @@ export function chooseRange(session, nodes, retain, hasNewInput) {
     if (open < 0) throw new Error('工具结果缺少对应调用，已停止自动压缩')
     tail -= tokens
     if (open || (!hasNewInput && i === nodes.length - 1)) continue
+    // DSH rejects replacements that don't shrink by its own meter. Even
+    // a one-line summary with the 0.4 wrapper costs about 120 native tokens.
+    if (nativeCosts && prefixCost < 128) continue
     if (i === first && event.data.source?.kind === 'compact-checkpoint') continue
     const range = { start: nodes[first].seq, end: seq }
     smallest ??= range

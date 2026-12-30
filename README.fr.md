@@ -4,9 +4,6 @@
 
 Plugin de compression automatique du contexte pour DeepSeek Harness. Au fil d’une longue conversation, Flash et d’autres modèles perdent parfois de vue l’objectif de départ ou reviennent à des consignes que vous avez déjà corrigées. Le plugin résume les messages les plus anciens et vous laisse modifier le résumé. S’il manque un détail, vous pouvez demander au modèle de retrouver le passage d’origine. Que vous aimiez discuter, écrire ou mener un projet dans une seule fenêtre, vous passerez moins de temps à rappeler ce qui a déjà été dit.
 
-> [!WARNING]
-> **Le développement et les tests de ce plugin en sont encore à leurs débuts. Ne l’utilisez pas en production. Seul DSH Web est pris en charge pour le moment.**
-
 [Installation](#installation) · [Utilisation](#utilisation) · [Réglages](#réglages) · [Modèles compatibles](#modèles-compatibles) · [Questions fréquentes](#questions-fréquentes)
 
 ## Fonctionnalités
@@ -19,16 +16,16 @@ Plugin de compression automatique du contexte pour DeepSeek Harness. Au fil d’
 
 ## Installation
 
-Le plugin est compatible avec DSH `>=0.3.0-rc.4 <0.4.0-0`. Si vous installez DSH avec npm, vérifiez aussi que votre version de Node.js répond aux exigences de DSH. Par exemple, DSH `0.3.0-rc.4` nécessite Node.js `^24.22.3 || >=26.13.1`. Pour vérifier les versions installées, exécutez `node --version` et `dsh --version`.
+La version 0.1.0 est compatible uniquement avec DSH Web `>=0.4.0-rc.1 <0.5.0-0` et a été testée sur les versions RC1 et RC2. Pour installer l’une ou l’autre via npm, il vous faut Node.js `^24.22.3 || >=26.13.1`. Vérifiez vos versions avec `node --version` et `dsh --version`.
 
 Si vous aviez installé l’ancien paquet `dsh-auto-compressor`, exécutez d’abord `dsh plugin --profile web remove dsh-auto-compressor` pour éviter de charger les deux versions à la fois.
 
 ### 1. Installer depuis npm ou un index de plugins
 
-La commande ci-dessous installe la dernière version du plugin ou met à jour celle que vous avez déjà. Pour installer précisément la bêta 2, indiquez `dsh-dedicated-autocompressor@0.1.0-beta.2` comme nom de paquet.
+Sous DSH 0.4, la commande ci-dessous permet d’installer la version 0.1.0 ou de passer à cette version. Si vous utilisez encore DSH 0.3 (à partir de `0.3.0-rc.4`), indiquez plutôt `dsh-dedicated-autocompressor@0.1.0-beta.2`.
 
 ```sh
-dsh plugin --profile web add dsh-dedicated-autocompressor
+dsh plugin --profile web add dsh-dedicated-autocompressor@0.1.0
 ```
 
 Vous pouvez aussi activer **Index de plugins personnalisés** dans DSH. Ouvrez l’onglet **Découvrez** de la page des plugins, ajoutez l’adresse ci-dessous et recherchez **Auto Compressor**. Vérifiez la version avant de lancer l’installation.
@@ -37,20 +34,22 @@ Vous pouvez aussi activer **Index de plugins personnalisés** dans DSH. Ouvrez l
 https://raw.githubusercontent.com/HPchick/dsh-dedicated-autocompressor/main/dsh-index.json
 ```
 
-### 2. Installer la bêta 2 à partir du code source
+### 2. Installer la version 0.1.0 à partir du code source
 
-Si vous disposez déjà du code source de la version `v0.1.0-beta.2`, placez-vous à la racine du dépôt et commencez par `npm pack`.
+Si vous disposez déjà du code source de la version `v0.1.0`, placez-vous à la racine du dépôt et commencez par `npm pack`.
 
 ```sh
-git clone --branch v0.1.0-beta.2 --depth 1 https://github.com/HPchick/dsh-dedicated-autocompressor.git
+git clone --branch v0.1.0 --depth 1 https://github.com/HPchick/dsh-dedicated-autocompressor.git
 cd dsh-dedicated-autocompressor
 npm pack
-dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0-beta.2.tgz
+dsh plugin --profile web add ./dsh-dedicated-autocompressor-0.1.0.tgz
 ```
 
 ### Vérifier l’installation
 
 Redémarrez DSH Web et ouvrez **Automatic context compression** dans les réglages. Les libellés du plugin sont donnés ici en anglais. Choisissez un modèle de conversation et saisissez `/ctx` dans la conversation. Cette commande affiche pour l’instant ses résultats en chinois.
+
+Si vous avez installé le plugin via npm, enregistrez vos réglages puis cliquez sur **Check for updates** en bas à droite. DSH installera automatiquement la dernière version stable compatible. Redémarrez DSH Web si vous y êtes invité.
 
 - **离线分词** (tokenisation locale) indique que vous disposez du compteur du plugin, de la réduction des sorties d’outils et de la relecture ponctuelle des messages d’origine.
 - **仅自动压缩** (compression automatique uniquement) indique que le plugin se fie au compteur de DSH pour décider quand compresser le contexte. Pour ajouter un outil de tokenisation local, consultez [Modèles compatibles](#modèles-compatibles).
@@ -95,7 +94,7 @@ Le modèle peut commencer par consulter la liste des entrées de cette conversat
 
 Pour parcourir les entrées vous-même, ouvrez **Summary history** en haut à droite de la conversation et saisissez quelques mots du titre ou des notes. La recherche porte sur les titres et les notes complémentaires enregistrés. Pour retrouver une formulation exacte qui ne figure pas dans les notes, demandez au modèle de consulter les messages d’origine.
 
-**Dans DSH 0.3.0-rc.4, le Mode discussion intégré ne donne au modèle accès qu’à la recherche sur le Web et à la récupération de pages web.** Vous pouvez toujours y gérer manuellement l’historique des résumés. Pour que le modèle puisse appeler `recall_context` de sa propre initiative, passez en Mode standard.
+**Dans les versions RC1 et RC2 de DSH 0.4, le Mode discussion intégré ne donne au modèle accès qu’à la recherche sur le Web et à la récupération de pages web.** Vous pouvez toujours y gérer manuellement l’historique des résumés. Pour que le modèle puisse appeler `recall_context` de sa propre initiative, passez en Mode standard.
 
 ## Réglages
 
@@ -208,6 +207,7 @@ Les consignes de compression intégrées demandent au modèle de retenir en prio
 | --- | --- |
 | `{}` | Lister les numéros et les titres des entrées disponibles |
 | `{"query":"turquoise"}` | Chercher le terme exact dans les notes complémentaires et l’historique accessible |
+| `{"query":"couverture turquoise"}` | Chercher d’abord l’expression exacte. À défaut, renvoyer les messages ou les notes contenant chacun au moins deux des mots recherchés. Le champ `matchedTerms` indique les mots trouvés dans chaque résultat. |
 | `{"entry":42}` | Lire une entrée précise. Utilisez le numéro renvoyé par l’outil |
 | `{"entry":42,"query":"couverture"}` | Limiter la recherche à l’entrée indiquée |
 

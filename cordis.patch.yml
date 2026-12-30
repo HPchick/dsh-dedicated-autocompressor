@@ -4,6 +4,13 @@
   disabled: false
   config:
     auto: false
+    # Keep recent turns in place. The plugin selects its own range and a
+    # second quoted transcript would also put pruned material back in context.
+    retainTail: true
+    # A floor, not an output cap. Even small routes can have room to summarize.
+    minSummaryTokens: 1024
+    # Never silently omit the oldest input to make a summary request fit.
+    maxSummaryOmissions: 0
 - insert:
     - id: dsh-dedicated-autocompressor
       name: dsh-dedicated-autocompressor

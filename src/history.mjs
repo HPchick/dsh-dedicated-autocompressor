@@ -71,10 +71,12 @@ export function latestCheckpoint(session) {
 
 export function editCheckpoint(session, checkpoint, text) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('摘要不能为空。')
-  if (/<\/?compacted-summary\s*>/i.test(text)) throw new Error('摘要中不能包含压缩标记。')
+  if (/<\/?(?:compacted-summary|recent-messages)\s*>/i.test(text)) throw new Error('摘要中不能包含压缩标记。')
   const blocks = checkpoint.data.content
   const first = blocks[0], last = blocks.at(-1)
-  if (blocks.length < 3 || !first.text?.endsWith('<compacted-summary>') || last.text !== '</compacted-summary>'
+  // DSH 0.4 can attach quoted dialogue to either wrapper. Never rewrite it.
+  const closed = /^<\/compacted-summary>(?:\n\n<recent-messages>\n[\s\S]*\n<\/recent-messages>)?$/
+  if (blocks.length < 3 || !first.text?.endsWith('<compacted-summary>') || !closed.test(last.text)
     || blocks.some(block => block.type !== 'text')) throw new Error('无法安全编辑此格式的摘要。')
   return replaceCheckpoint(session, checkpoint, [first, { type: 'text', text }, last], checkpointSource(session, checkpoint))
 }

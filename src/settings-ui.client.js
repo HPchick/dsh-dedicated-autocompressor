@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-dedicated-autocompressor',
   factory(require) {
-    const { createElement: h, useEffect, useLayoutEffect, useRef, useState } = require('react')
+    const { createElement: h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } = require('react')
     const { SettingsFormModel, SettingsForm, SettingsValueField, settingsTextField, SegmentedControl,
       DisclosureRow, IconApiOutlineRegular } =
       require('@deepseek-ai/dsh-client-ui-primitives/client')
@@ -42,6 +42,13 @@ window.__ModuleLoader__.load({
       invalidNumber: '请输入范围内的整数。', overridden: '已自定义', reset: '恢复默认值',
       unavailable: '插件尚未加载。', readOnly: '当前设置为只读。', saveFailed: '保存失败，请检查输入或重新加载设置。',
       save: '保存', saving: '正在保存…',
+      checkUpdate: '检查更新', updateHint: '检查并自动安装兼容的正式版', checking: '正在检查…', updating: '正在更新…',
+      upToDate: '已是最新兼容版本', updated: '已更新至', restartUpdate: '已安装，重启 DSH Web 后生效。',
+      updateFailed: '未能完成更新，请在 DSH 插件管理中查看详情。',
+      updateUnavailable: '当前连接无法管理插件。', npmOnly: '自动更新仅适用于通过 npm 安装的插件。请按原安装方式更新。',
+      checkFailed: '检查失败，请检查网络和插件管理权限后重试。', restored: '更新失败，已恢复之前的版本。',
+      updateSkipped: '未找到兼容的正式版，请在插件管理中查看所有版本。',
+      saveBeforeUpdate: '请先保存设置，再检查更新。',
     }
     const en = {
       history: 'Summary history', historyHint: 'Only this conversation. The model can look up notes and sources. Unused entries expire after six compressions.',
@@ -77,6 +84,16 @@ window.__ModuleLoader__.load({
       invalidNumber: 'Enter an integer within range.', overridden: 'Overridden', reset: 'Reset to default',
       unavailable: 'Plugin unavailable.', readOnly: 'Read-only settings.', saveFailed: 'Save failed. Check the values or reload settings.',
       save: 'Save', saving: 'Saving…',
+      checkUpdate: 'Check for updates', updateHint: 'Check for and install the latest compatible stable release',
+      checking: 'Checking…', updating: 'Updating…', upToDate: 'Latest compatible version', updated: 'Updated to',
+      restartUpdate: 'is installed. Restart DSH Web to use it.',
+      updateFailed: 'Update failed. See the DSH plugin manager for details.',
+      updateUnavailable: 'Plugin management is unavailable on this connection.',
+      npmOnly: 'Automatic updates require an npm installation. Update using your original installation method.',
+      checkFailed: 'Check failed. Verify your connection and plugin permissions, then retry.',
+      restored: 'Update failed. The previous version was restored.',
+      updateSkipped: 'No compatible stable release found. See the plugin manager for all versions.',
+      saveBeforeUpdate: 'Save your settings before checking for updates.',
     }
 
     function integer(field, min, max) {
@@ -175,7 +192,20 @@ window.__ModuleLoader__.load({
     const pickerWidth = 264
     const menuHeight = 320
     const pickerGap = 7
-    const pickerStyles = `
+    const settingsStyles = `
+      .dac-update {
+        order:1; align-self:flex-end; display:flex; flex-direction:column; align-items:flex-end;
+        max-width:calc(100% - 90px); margin-top:-31.5px; gap:5px;
+        font-size:12px; text-align:right; color:var(--dsw-alias-label-secondary,#656970);
+      }
+      .dac-update button {
+        appearance:none; font:inherit; font-size:13px; line-height:1.5; padding:5px 14px; color:inherit;
+        border:1px solid transparent; border-radius:var(--dsw-radius-md,9px); cursor:pointer;
+        background:var(--dsw-alias-interactive-bg-hover,#f2f3f5);
+      }
+      .dac-update button:enabled:hover { background:color-mix(in srgb,currentColor 14%,transparent) }
+      .dac-update button:disabled { opacity:.55; cursor:default }
+      .dac-update button:focus-visible { outline:2px solid var(--dsw-focus-ring-color,#4984ff); outline-offset:2px }
       .dac-picker {
         --muted: var(--dsw-alias-label-secondary, #717478);
         --line: var(--dsw-alias-border-l2, #dedfe1);
@@ -415,7 +445,7 @@ window.__ModuleLoader__.load({
           current && icon('check'))
       }
       return h('section', { className: 'dac-picker' },
-        h('style', null, pickerStyles),
+        h('style', null, settingsStyles),
         h('span', { style: { fontWeight: 500 } }, t('summaryModel')),
         h('div', { ref: root, className: 'dac-anchor' },
           h('button', { type: 'button', id: id + '-trigger', className: 'dac-trigger', disabled, title,
@@ -456,10 +486,41 @@ window.__ModuleLoader__.load({
           t(catalog?.error ? 'catalogError' : hint)))
     }
 
+    // Updating this bundle can replace the settings component before the RPC
+    // settles. Share only the status and version for the lifetime of this tab.
+    const updates = window[Symbol.for(id + ':update')] ??= { value: {}, listeners: new Set() }
+    const updateSnapshot = () => updates.value
+    function subscribeUpdate(listener) {
+      updates.listeners.add(listener)
+      return () => updates.listeners.delete(listener)
+    }
+    function report(value) {
+      updates.value = value
+      for (const listener of updates.listeners) listener()
+    }
+    function isUpdating({ kind }) {
+      return kind === 'checking' || kind === 'updating'
+    }
+    function canUpdate(state) {
+      return state.available && state.writable && !state.dirty && !state.saving
+    }
+
+    function updateControl(state, t, progress, check) {
+      const { kind, version } = progress
+      const busy = isUpdating(progress)
+      const status = kind === 'restartUpdate' ? version + ' ' + t(kind) :
+        kind && !busy ? t(kind) + (version ? ' ' + version : '') : ''
+      return h('div', { className: 'dac-update', style: state.failed ? { marginTop: 8 } : undefined },
+        h('button', { type: 'button', title: t(state.dirty ? 'saveBeforeUpdate' : 'updateHint'), disabled: busy || !canUpdate(state),
+          onClick: check }, t(busy ? kind : 'checkUpdate')),
+        h('span', { role: 'status' }, state.dirty ? t('saveBeforeUpdate') : status))
+    }
+
     function Card(props) {
       const { t, save, discard, edit, resetField } = props
       const state = props.useCompressor(snapshot => snapshot)
       const [catalog, setCatalog] = useState(null)
+      const update = useSyncExternalStore(subscribeUpdate, updateSnapshot)
       const picker = usePicker()
       useEffect(() => {
         let active = true
@@ -468,20 +529,22 @@ window.__ModuleLoader__.load({
         return () => { active = false }
       }, [props.loadCatalog])
       if (props.view === 'summary') return t('description')
+      const controls = update.kind === 'updating' ? { ...state, writable: false } : state
       const labels = Object.fromEntries(['unavailable', 'readOnly', 'saveFailed', 'save', 'saving'].map(key => [key, t(key)]))
       return h(SettingsForm, { labels, state, onSave: save, onDiscard: discard },
         introduction(t),
-        modelRow(state, t, edit, resetField, catalog, picker),
-        ...Object.keys(presets).map(field => presetRow(field, state, t, edit, resetField)),
+        modelRow(controls, t, edit, resetField, catalog, picker),
+        ...Object.keys(presets).map(field => presetRow(field, controls, t, edit, resetField)),
         h('details', { style: { padding: '15px 0 4px', fontSize: 13 } },
           h('summary', { style: { fontWeight: 500, cursor: 'pointer' } }, t('advanced')),
           fields.filter(f => f.field === 'tokenizers' || f.field === 'tokenizerDir').map(({ field }) => h(SettingsValueField, {
           key: field, id: id + '-' + field, label: t(field), hint: t(field + 'Hint'),
           overriddenLabel: t('overridden'), resetLabel: t('reset'),
           invalidLabel: t('invalidMap'),
-          disabled: !state.writable || state.saving, ...state[field],
+          disabled: !controls.writable || controls.saving, ...state[field],
           onEdit: text => edit(field, text), onReset: () => resetField(field),
-        }))))
+        }))),
+        updateControl(state, t, update, props.checkUpdate))
     }
 
     // Position the summary beside the completed turn, outside its nested step
@@ -494,7 +557,8 @@ window.__ModuleLoader__.load({
       }
       if (event.type !== 'user/message') return state
       const blocks = event.data.content
-      const framed = blocks[0]?.text?.endsWith('<compacted-summary>') && blocks.at(-1)?.text === '</compacted-summary>'
+      const framed = blocks.length >= 3 && blocks[0]?.text?.endsWith('<compacted-summary>')
+        && /^<\/compacted-summary>(?:\n\n<recent-messages>\n[\s\S]*\n<\/recent-messages>)?$/.test(blocks.at(-1)?.text)
       // A one-block temporary recall is a transcript, never display it as a summary.
       if (!framed && state.text) return state
       return { ...state, anchor: state.anchor ?? event.seq, seq: event.seq,
@@ -708,6 +772,43 @@ window.__ModuleLoader__.load({
         return result.value
       }
       const form = new SettingsFormModel(ctx.configForms.get(id), fields)
+      // Keep the settings page usable on hosts without plugin management.
+      let manager
+      ctx.inject(['remote', 'remote:pluginManager', 'remoteAccess'], scope => {
+        scope.remoteAccess.whenAccess('pluginManager/updateBundle', () => {
+          manager = scope.remote.pluginManager
+          return () => { manager = undefined }
+        })
+      })
+      async function checkUpdate() {
+        if (isUpdating(updateSnapshot()) || !canUpdate(form.shell())) return
+        if (!manager) return report({ kind: 'updateUnavailable' })
+        const active = manager
+        let failure = 'checkFailed'
+        report({ kind: 'checking' })
+        try {
+          const reply = await active.listVersions(id, {})
+          if (!reply.ok) return report({ kind: failure })
+          if (reply.value.status !== 'listed') {
+            return report({ kind: reply.value.problem === 'not-updatable' ? 'npmOnly' : failure })
+          }
+          // DSH lists only newer versions, in descending semver order.
+          const { versions, installed, registry, omitted } = reply.value
+          const next = versions.find(v => v.bundle && !v.prerelease && !v.deprecated && !v.incompatible)
+          if (!next && omitted) return report({ kind: 'updateSkipped' })
+          if (!next) return report({ kind: 'upToDate', version: installed })
+          if (manager !== active || !canUpdate(form.shell())) return report({})
+          failure = 'updateFailed'
+          report({ kind: 'updating' })
+          const change = await active.updateBundle(id, next.version, { registry })
+          if (!change.ok || change.value.step !== 'install') return report({ kind: failure })
+          const { result, restore } = change.value
+          if (result.application === 'restart-required') return report({ kind: 'restartUpdate', version: next.version })
+          if (result.application === 'applied') return report({ kind: 'updated', version: next.version })
+          if (restore?.application === 'applied') return report({ kind: 'restored' })
+        } catch { /* The host may disconnect while replacing the plugin. */ }
+        report({ kind: failure })
+      }
       const compressor = form.bind(() => ({
         ...form.shell(), ...Object.fromEntries(fields.map(({ field }) => [field, form.field(field)])),
       }))
@@ -715,9 +816,9 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.configForms.whileServed([id], () =>
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section', id, order: 35, label: () => t('title'), locale,
-          inject: () => ({ hooks: { compressor }, loadCatalog, ...form.actions() }),
+          inject: () => ({ hooks: { compressor }, loadCatalog, checkUpdate, ...form.actions() }),
         }, Card))), id + ': settings')
     }
-    return { inject: ['slots', 'locale', 'configForms', 'uiConversation', 'remote', 'remote.models', 'remote.commands'], apply }
+    return { inject: ['slots', 'locale', 'configForms', 'uiConversation', 'remote', 'remote:models', 'remote:commands'], apply }
   },
 })

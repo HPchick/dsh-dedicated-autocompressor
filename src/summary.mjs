@@ -1,4 +1,6 @@
 import { compressionGuide } from './compression-guide.mjs'
+import { summaryInput } from './measure.mjs'
+import { resolveTokenizer } from './tokenizers.mjs'
 
 // Bare model names stay on the conversation's provider. An explicit choice
 // from DSH's model catalog includes a provider and may cross that boundary.
@@ -35,7 +37,10 @@ export async function resolveSummary(ctx, request, settings) {
   signal?.throwIfAborted()
   const info = await ctx.llm.resolveModelInfo(provider, model, signal)
   const supported = info.reasoning?.efforts?.some(item => item.id === summaryEffort)
-  return { provider, model, reasoningEffort: supported ? summaryEffort : undefined }
+  return {
+    provider, model, reasoningEffort: supported ? summaryEffort : undefined,
+    ...(info.context && { contextWindow: info.context.contextWindow }),
+  }
 }
 
 // Only the final compaction instruction changes. The replay prefix, tools
@@ -86,6 +91,18 @@ export async function* summaryStream(ctx, request, next, settings, pending) {
   // history intact even when the writer differs from the conversation model.
   const guide = { type: 'text', text: compressionGuide(!!pending) }
   request.messages = [...request.messages.slice(0, -1), { ...last, content: [...last.content, guide] }]
+  // DSH 0.4 sizes the summary before llm/stream can select our writer.
+  // Reapply its margin to the actual destination, including the guide.
+  if (target?.contextWindow) {
+    const tokenizer = resolveTokenizer(target.provider, target.model, settings)
+    const room = target.contextWindow - summaryInput(ctx, tokenizer, request)
+    const cap = Math.floor(room - Math.min(32768, room / 4))
+    const requested = request.maxTokens ?? 65536
+    if (cap < Math.min(1024, requested)) {
+      throw new Error('压缩模型 ' + target.provider + '/' + target.model + ' 的窗口不足，未发送历史。请换用更大窗口的模型或跟随对话模型。')
+    }
+    request.maxTokens = Math.min(requested, cap)
+  }
   if (!pending) return yield* next()
   pending.enabled = true
   yield* splitSummary(next(), pending)
